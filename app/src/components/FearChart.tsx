@@ -3,10 +3,10 @@ import { useEffect, useRef } from "react";
 import { AreaSeries, ColorType, createChart, CrosshairMode, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
 import type { IndexPoint } from "@/lib/chain";
 
-type Props = { points: IndexPoint[]; markBps?: number | null; height?: number; showRaw?: boolean };
+type Props = { points: IndexPoint[]; markBps?: number | null; className?: string; showRaw?: boolean };
 
 /** FEAR30 (smoothed) as the main line, raw reading as a faint line, mark as a price line. */
-export function FearChart({ points, markBps, height = 340, showRaw = true }: Props) {
+export function FearChart({ points, markBps, className = "h-[260px] sm:h-[340px]", showRaw = true }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const ema = useRef<ISeriesApi<"Area"> | null>(null);
@@ -16,7 +16,6 @@ export function FearChart({ points, markBps, height = 340, showRaw = true }: Pro
   useEffect(() => {
     if (!el.current) return;
     const c = createChart(el.current, {
-      height,
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#9C9A94", fontFamily: "var(--font-jetbrains), monospace", fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: "rgba(242,240,234,0.04)" }, horzLines: { color: "rgba(242,240,234,0.04)" } },
@@ -44,7 +43,7 @@ export function FearChart({ points, markBps, height = 340, showRaw = true }: Pro
       raw.current = null;
       markLine.current = null;
     };
-  }, [height, showRaw]);
+  }, [showRaw]);
 
   useEffect(() => {
     if (!ema.current) return;
@@ -62,5 +61,5 @@ export function FearChart({ points, markBps, height = 340, showRaw = true }: Pro
       : null;
   }, [markBps, points]);
 
-  return <div ref={el} className="w-full" style={{ height }} />;
+  return <div ref={el} className={`w-full ${className}`} />;
 }

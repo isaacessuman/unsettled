@@ -104,7 +104,7 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
         <div className="rounded-xl border border-graphite bg-ink/60 px-3 py-2">
           <Row k={type === "market" ? "Worst price" : "Limit"} v={q?.limit ? <Num value={q.limit / 100} /> : "—"} />
           <Row k="Margin required" v={<Usd micro={q?.imAfter} />} />
-          <Row k="Fee (taker)" v={<Usd micro={q?.feeMicro} />} tone="muted" />
+          <Row k={type === "market" ? "Fee" : "Fee if it fills now"} v={<Usd micro={q?.feeMicro} />} tone="muted" />
           <Row k="Liquidation at" v={q?.liq ? <Num value={q.liq / 100} /> : "None"} tone={q?.liq ? "alert" : "muted"} />
           {q && q.deposit > 0 && <Row k="Deposit from wallet" v={<Usd micro={q.deposit} />} tone="signal" />}
         </div>

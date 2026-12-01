@@ -18,6 +18,11 @@ export function fundingPerDay(p: PerpState, indexBps: number) {
   return (markBps(p, indexBps) - indexBps) * LOT_MICRO_PER_BP;
 }
 
+/** Funding as % of notional per day; positive = longs pay. */
+export function fundingRatePct(p: PerpState, indexBps: number) {
+  return indexBps > 0 ? ((markBps(p, indexBps) - indexBps) / indexBps) * 100 : 0;
+}
+
 export function pendingFunding(p: PerpState, t: TraderState) {
   const owed = t.position * (p.cumFunding - t.fundingSnapshot);
   return owed > 0 ? Math.ceil(owed / FUNDING_SCALE) : -Math.floor(-owed / FUNDING_SCALE);

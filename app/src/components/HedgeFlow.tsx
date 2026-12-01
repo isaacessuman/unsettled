@@ -152,6 +152,17 @@ export function HedgeFlow() {
               </div>
             </div>
           </Card>
+
+          <Card title="Good to know">
+            <ul className="space-y-2.5 p-4 text-[13px] leading-relaxed text-muted">
+              <li>This is an approximate hedge. FEAR30 tracks <span className="text-bone">expected</span> volatility; your LP loses to <span className="text-bone">actual</span> volatility. They usually move together.</li>
+              <li>Funding constantly pulls the perp toward the index. Longs pay it while the perp trades above FEAR30 and earn it while below.</li>
+              <li>If FEAR30 falls, your hedge loses a little while your LP earns calmer fees. Keep the buffer comfortable.</li>
+              <li>
+                See how the number is made on <Link className="text-bone underline decoration-graphite underline-offset-2 hover:decoration-bone" href="/fear30">How FEAR30 works</Link>.
+              </li>
+            </ul>
+          </Card>
         </div>
 
         {/* Result */}
@@ -174,6 +185,7 @@ export function HedgeFlow() {
                     <span className="num text-bone">{fmtUsd(calc.plan.lossPerPoint)}</span> per point.
                   </p>
                   <div className="mt-5">
+                    <p className="mb-2 text-xs text-faint">P&amp;L over 30 days if FEAR30 ends up at…, compared with today&apos;s expected LP cost</p>
                     <ScenarioChart lpUsd={lpUsd} rangePct={rangePct} plan={calc.plan} />
                   </div>
                 </div>
@@ -181,7 +193,7 @@ export function HedgeFlow() {
                   <Row k="Expected 30-day vol cost of your LP" v={fmtUsd(calc.plan.expectedLoss, 0)} />
                   <Row k="Today's FEAR30" v={<Num value={(idx?.emaBps ?? 0) / 100} />} />
                   <Row k="Est. entry" v={<Num value={calc.avgBps / 100} />} />
-                  <Row k="Hedge size" v={<Usd usd={calc.plan.notionalUsd} />} />
+                  <Row k="This order" v={<span><span className="num">{calc.buy.toLocaleString()}</span> <span className="text-faint">·</span> <Usd micro={notional(calc.buy, calc.avgBps)} /></span>} />
                   <Row k="Trading fee" v={<Usd micro={calc.feeMicro} />} tone="muted" />
                   <Row k="Liquidation if FEAR30 falls to" v={calc.liq ? <Num value={calc.liq / 100} /> : "None"} tone={calc.liq ? "alert" : "muted"} />
                   <div className="my-3 border-t border-graphite" />
@@ -205,29 +217,17 @@ export function HedgeFlow() {
                       <Button tone="bone" className="w-full" onClick={faucet}>Get test USDC first</Button>
                     ) : (
                       <Button className="w-full" disabled={disabled || short} onClick={submit}>
-                        {busy ? "Opening…" : short ? "Not enough USDC" : calc.held && calc.buy === 0 ? "Hedged" : `${calc.held ? "Top up hedge" : "Open hedge"} · ${fmtUsd(calc.needDeposit / 1e6)}`}
+                        {busy ? "Opening…" : short ? "Not enough USDC" : calc.held && calc.buy === 0 ? "Hedged" : `${calc.held ? "Top up hedge" : "Open hedge"}${calc.needDeposit > 0 ? ` · deposit ${fmtUsd(calc.needDeposit / 1e6)}` : ""}`}
                       </Button>
                     )}
-                    <p className="mt-2 text-center text-[11px] text-faint">One transaction: opens your account, deposits, and buys.</p>
+                    <p className="mt-2 text-center text-[11px] text-faint">{calc.held ? "One transaction: deposits if needed, then buys." : "One transaction: opens your account, deposits, and buys."}</p>
                   </div>
                 </div>
               </div>
             )}
           </Card>
 
-          <div className="grid gap-5 md:grid-cols-2">
-            <PositionCard compact />
-            <Card title="Good to know">
-              <ul className="space-y-2.5 p-4 text-[13px] leading-relaxed text-muted">
-                <li>This is an approximate hedge. FEAR30 tracks <span className="text-bone">expected</span> volatility; your LP loses to <span className="text-bone">actual</span> volatility. They usually move together.</li>
-                <li>Funding constantly pulls the perp toward the index. Longs pay it while the perp trades above FEAR30 and earn it while below.</li>
-                <li>If FEAR30 falls, your hedge loses a little while your LP earns calmer fees. Keep the buffer comfortable.</li>
-                <li>
-                  See how the number is made on <Link className="text-bone underline decoration-graphite underline-offset-2 hover:decoration-bone" href="/fear30">How FEAR30 works</Link>.
-                </li>
-              </ul>
-            </Card>
-          </div>
+          <PositionCard compact />
         </div>
       </div>
     </div>

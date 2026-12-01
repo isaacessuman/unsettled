@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { motion } from "motion/react";
 import { useMarket } from "@/lib/store";
-import { fmtUsd, fundingPerDay, hedgePlan, hedgeScenario, markBps } from "@/lib/math";
+import { fmtUsd, fundingRatePct, hedgePlan, hedgeScenario, markBps } from "@/lib/math";
 import { Num, Stat, Usd } from "./ui";
 import { SeismoLine } from "./SeismoLine";
 
@@ -47,6 +47,12 @@ export function Landing() {
                 Trade FEAR30
               </Link>
             </motion.div>
+            <motion.div {...fade(4)} className="mt-10 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-faint">
+              <span>Built on</span>
+              {["Solana", "PREDICT pm-AMM", "Pyth", "USDC"].map((b) => (
+                <span key={b} className="rounded-md border border-graphite px-2 py-1 text-muted">{b}</span>
+              ))}
+            </motion.div>
           </div>
 
           <motion.div {...fade(2)} className="relative rounded-3xl border border-graphite bg-panel/80 p-6 backdrop-blur">
@@ -55,9 +61,10 @@ export function Landing() {
                 <p className="text-xs uppercase tracking-[0.12em] text-faint">FEAR30 · SOL 30-day implied volatility</p>
                 <div className="mt-2 flex items-baseline gap-3">
                   <Num value={idx ? idx.emaBps / 100 : null} className="text-6xl font-medium tracking-tight text-bone sm:text-7xl" />
-                  {change !== null && (
-                    <span className={`num text-sm ${change >= 0 ? "text-signal" : "text-alert"}`}>
+                  {change !== null && first && (
+                    <span className={`num text-sm ${change >= 0 ? "text-signal" : "text-alert"}`} title="Change in smoothed FEAR30 over the history shown">
                       {change >= 0 ? "▲" : "▼"} {Math.abs(change).toFixed(2)}
+                      <span className="ml-1.5 text-faint">since {new Date(first.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                     </span>
                   )}
                 </div>
@@ -77,8 +84,8 @@ export function Landing() {
               <Stat label="Perp mark">
                 <Num value={mark ? mark / 100 : null} />
               </Stat>
-              <Stat label="Funding / day" hint="Per contract. Positive means longs pay shorts.">
-                <Usd micro={idx && perp ? fundingPerDay(perp, idx.emaBps) : null} dp={4} signed />
+              <Stat label="Funding / day" hint="Share of position value. Positive means longs pay shorts.">
+                <Num value={idx && perp ? fundingRatePct(perp, idx.emaBps) : null} dp={3} suffix="%" />
               </Stat>
             </div>
           </motion.div>
