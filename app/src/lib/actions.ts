@@ -2,16 +2,18 @@
 import { useCallback, useMemo } from "react";
 import { BN, Program, type Idl } from "@anchor-lang/core";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import idl from "./idl/unsettled.json";
 import { CONFIG_PDA, INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, PM_AMM_ID, PYTH_SOL_USD, RPC_URL, USDC_MINT, VAULT_PDA, WALLET_PDA } from "./config";
 import { PublicKey } from "@solana/web3.js";
 
 const PROGRAM_ID = new PublicKey(idl.address);
+/** Programs the gasless sponsor will pay for (it re-checks every instruction server-side). */
+const SPONSORABLE = [PROGRAM_ID, PM_AMM_ID, ASSOCIATED_TOKEN_PROGRAM_ID];
 let sponsorCache: Promise<PublicKey | null> | null = null;
 /** The gasless fee payer, if this deployment runs one (see app/src/app/api/sponsor). */
-function sponsorKey() {
+export function sponsorKey() {
   sponsorCache ??= fetch("/api/sponsor")
     .then((r) => r.json())
     .then((j: { feePayer?: string | null }) => (j.feePayer ? new PublicKey(j.feePayer) : null))
@@ -21,6 +23,7 @@ function sponsorKey() {
 import { useMarket } from "./store";
 import { useToast } from "./toast";
 import { parseTx, type LadderState, type OrderState } from "./chain";
+import { buyIxs, claimIxs, sellIxs, SWAP_UNITS, type MarketKeys, type Outcome } from "./cover";
 
 export type Side = "buy" | "sell";
 
@@ -87,19 +90,22 @@ export function useActions() {
   );
 
   const send = useCallback(
-    async (title: string, ixs: TransactionInstruction[], done: string, units = 600_000) => {
+    async (title: string, ixsFor: TransactionInstruction[] | ((payer: PublicKey) => TransactionInstruction[]), done: string, units = 600_000) => {
       if (!owner) throw new Error("Connect a wallet first");
+      // Some instructions (creating token accounts) name the fee payer, so they are built per payer.
+      const ixsWith = (payer: PublicKey) => (typeof ixsFor === "function" ? ixsFor(payer) : ixsFor);
+      const ixs = ixsWith(owner);
       const id = toast.push({ kind: "pending", title, detail: "Confirm in your wallet…" });
       try {
         const build = (payer: PublicKey) => {
-          const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...ixs);
+          const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...ixsWith(payer));
           t.recentBlockhash = blockhash;
           t.feePayer = payer;
           return t;
         };
         const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
         const walletSigns = ixs.some((ix) => ix.keys.some((k) => k.isSigner && k.pubkey.equals(owner)));
-        const sponsor = walletSigns && ixs.every((ix) => ix.programId.equals(PROGRAM_ID)) && wallet.signTransaction ? await sponsorKey() : null;
+        const sponsor = walletSigns && ixs.every((ix) => SPONSORABLE.some((p) => ix.programId.equals(p))) && wallet.signTransaction ? await sponsorKey() : null;
         let sig: string | null = null;
         if (sponsor) {
           // Gasless: Unsettled pays the network fee, the trader signs as usual.
@@ -271,5 +277,21 @@ export function useActions() {
     }
   }, [owner, connection, toast, refresh]);
 
-  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, connected: !!owner };
+  // ---- Crash cover: pm-AMM ladder outcome tokens
+  const buyCover = useCallback(
+    (m: MarketKeys, side: Outcome, usdcMicro: bigint, minOut: bigint, label: string) =>
+      send(`Buying ${label}`, (payer) => buyIxs(owner!, payer, m, side, usdcMicro, minOut), `Bought ${label}`, SWAP_UNITS),
+    [send, owner],
+  );
+  const sellCover = useCallback(
+    (m: MarketKeys, side: Outcome, tokens: bigint, minOut: bigint, label: string) =>
+      send(`Selling ${label}`, (payer) => sellIxs(owner!, payer, m, side, tokens, minOut), `Sold ${label}`, SWAP_UNITS),
+    [send, owner],
+  );
+  const claimCover = useCallback(
+    (m: MarketKeys, tokens: bigint, label: string) => send(`Claiming ${label}`, claimIxs(owner!, m, tokens), `Claimed ${label}`, 200_000),
+    [send, owner],
+  );
+
+  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, buyCover, sellCover, claimCover, connected: !!owner };
 }

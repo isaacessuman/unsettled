@@ -133,7 +133,8 @@ const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[
   { what: "SOL price moves", status: "fork", note: "Simulated on the fork so you can see FEAR30 react. On mainnet it's the live Pyth feed." },
   { what: "Volmex SVIV comparison", status: "real", note: "Live from Volmex's public API. Our FEAR30 on the fork is built from demo ladders, so the gap is meaningful only on mainnet." },
   { what: "Audit", status: "not-yet", note: "Not audited. Fuzzed and tested, but don't put money in it you can't lose." },
-  { what: "Gasless trading", status: "real", note: "Our server pays the network fee for Unsettled-only transactions; you still sign every one. On whenever a fee-payer key is configured." },
+  { what: "Crash cover", status: "real", note: "Buying and selling outcome tokens is a real swap on the pm-AMM markets FEAR30 reads; winners claim $1 each after Pyth settles the market." },
+  { what: "Gasless trading", status: "real", note: "Our server pays the network fee for Unsettled transactions and trades on our own pm-AMM markets; you still sign every one. On whenever a fee-payer key is configured." },
   { what: "Email and passkey login", status: "real", note: "Turnkey embedded wallets: each user gets their own Solana key, held in secure enclaves. Neither Turnkey nor Unsettled can sign alone, and users can export the key." },
 ];
 

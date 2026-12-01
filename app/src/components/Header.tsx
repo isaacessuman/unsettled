@@ -13,6 +13,7 @@ import { fmtMicro, fmtVol, shortKey } from "@/lib/math";
 const NAV = [
   { href: "/hedge", label: "Hedge my LP" },
   { href: "/trade", label: "Trade" },
+  { href: "/cover", label: "Crash cover" },
   { href: "/fear30", label: "How FEAR30 works" },
   { href: "/proof", label: "Proof" },
 ];

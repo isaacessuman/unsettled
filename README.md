@@ -38,6 +38,10 @@ Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
 - **Perp.** One zero-copy account: 48 trader slots, a 32+32 order book with price-time
   priority, self-trade prevention, continuous funding toward the index, and take-profit /
   stop-loss stored on-chain and executed permissionlessly.
+- **Crash cover.** Buy "SOL below $K on date T" (or "stays above") straight on the ladder
+  markets: pay a few dollars, get $1 per contract if you're right, sell back any time, claim
+  after Pyth settles. Every trade is a real pm-AMM swap that pays pm-AMM's fee (half to the
+  PREDICT DAO, half to Unsettled as market creator) and deepens the pools FEAR30 reads.
 - **Hedge my LP.** Enter your LP value and range; the app sizes a long FEAR30 position
   that offsets the position's sensitivity to volatility, and opens it in one tap.
 
@@ -82,7 +86,8 @@ What pm-AMM makes possible:
 - **A pool from t = 0.** Every strike has a price the moment we create it. That's what lets
   one program spin up a full ladder (and The Roll's 6-minute ladder) on its own.
 - **The integration goes both ways.** Unsettled creates and resolves pm-AMM markets via
-  CPI with a program-owned authority, reads their reserves for the index, sizes the perp's
+  CPI with a program-owned authority, sells their outcome tokens to users as Crash cover,
+  reads their reserves for the index, sizes the perp's
   open-interest cap from their depth, and earns their creator fee. In return pm-AMM gets
   what its docs list as missing: permissionless resolution from Pyth instead of a
   creator's word.
@@ -100,7 +105,8 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 |---|---|
 | Anchor program: ladder, index, resolver, perp, TP/SL, fee sweep | Real, tested (32 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
 | Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
-| Gasless trading (`/api/sponsor` pays fees for Unsettled-only transactions) | Real |
+| Crash cover: buy, sell and claim on our pm-AMM ladder markets | Real |
+| Gasless trading (`/api/sponsor` pays fees for Unsettled transactions and trades on our pm-AMM markets) | Real |
 | Email and passkey login (Turnkey embedded wallets) | Real |
 | Protocol revenue: perp taker fees + pm-AMM creator fees to the program PDA | Real |
 | Mainnet deployment | Pending |
@@ -128,8 +134,9 @@ press **Resolve with Pyth** on `/fear30` on camera. Other scripts: `pnpm e2e:sur
 (ladder → time travel → Pyth settlement) and `pnpm fear30:surfnet` in `scripts/`.
 
 **Gasless trading:** put `FEE_PAYER_SECRET=[...]` (a JSON keypair with a little SOL, server-only)
-in `app/.env.local`. The `/api/sponsor` route then pays the network fee for Unsettled-only
-transactions. Leave it unset to have wallets pay their own fees.
+in `app/.env.local`. The `/api/sponsor` route then pays the network fee for Unsettled
+transactions and for Crash cover trades on our own pm-AMM markets (token-account rent is capped
+via `SPONSOR_MAX_ACCOUNTS_PER_TRADER` / `SPONSOR_MAX_ACCOUNTS_PER_HOUR`). Leave it unset to have wallets pay their own fees.
 
 **Email / passkey login:** set `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`
 in `app/.env.local` (Turnkey dashboard → Authentication → Auth Proxy, with your origin allowed).

@@ -363,3 +363,23 @@ cap is 20,000 contracts (≈$16 at 80%), above the planned $5–10.
 - **Gap found:** nothing in the app trades the pm-AMM ladder markets, so pm-AMM traction (the
   PREDICT bounty's biggest criterion) stays at zero even with real users. Needs an in-app way
   to buy ladder outcomes.
+
+## Build log: Crash cover (Dec 1)
+
+Closes the pm-AMM traction gap: `/cover` lets anyone buy "SOL below $K on T" (YES) or
+"stays above" (NO) on the ladder markets, sell back before expiry and claim after Pyth
+settlement. Every action is a direct pm-AMM `swap` / `claim_winnings` (instructions encoded in
+`app/src/lib/cover.ts`), so it counts as real pm-AMM users, trades, volume and fees, pays
+pm-AMM's 2% fee (1% PREDICT DAO, 1% our wallet PDA) and deepens the pools behind FEAR30 (which
+also raises the perp's depth-based OI cap).
+
+- Quotes are exact: the swap is simulated and the receiving token account read back.
+- pm-AMM's swap needs ~683k CU; the limit is 1.4M (no priority fee, so no extra cost).
+- Gasless: the sponsor now also pays for pm-AMM swaps/claims, but only on markets whose
+  authority is our wallet PDA, only for the signing trader, and token-account rent only for
+  that trader's YES/NO accounts on those markets (capped per trader and per hour, since an
+  owner could close the account and reclaim the rent). Tested: valid buy accepted; a sponsored
+  USDC account, a non-trade pm-AMM instruction and an account for someone else are refused.
+- Tested on the fork with the Turnkey email wallet: $25 YES buy (paid exactly $25, got 86.70,
+  fee $0.25 to each side), $5 NO buy and sell-back (both sponsored, trader SOL unchanged), and
+  a buy on a 6-minute Roll ladder followed by settlement and claim.
