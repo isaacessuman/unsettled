@@ -42,6 +42,7 @@ const IX_LABEL: Record<string, string> = {
   ResolveLadderMarket: "Resolved from Pyth",
   RegisterTrader: "Account opened",
   InitPerp: "Market created",
+  SweepFees: "Protocol fees swept",
   SetRiskParams: "Risk limits changed",
   InitializeConfig: "Program set up",
 };
@@ -118,12 +119,12 @@ const ago = (now: number, t: number) => {
 const TESTS = [
   { n: "18", t: "Unit tests", b: "Matching, margin, funding, liquidation, triggers and the FEAR30 maths, in programs/unsettled/src." },
   { n: "20 × 1,500", t: "Random-trading fuzz", b: "20 seeds of 1,500 random orders, cancels, price moves, liquidations and TP/SL. After every step: vault covers every claim, open interest matches positions." },
-  { n: "9", t: "Ladder tests on a VM", b: "Create, price, resolve with a real Pyth account, reject early or stale prices. Runs the real pm-AMM program." },
+  { n: "10", t: "Ladder tests on a VM", b: "Create, price, resolve with a real Pyth account, reject early or stale prices, admin-only fee sweep. Runs the real pm-AMM program." },
   { n: "4", t: "Perp tests on a VM", b: "Deposit → trade → funding → liquidation → withdraw end to end, plus a stranger firing your take-profit." },
 ];
 
 const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[] = [
-  { what: "Unsettled program (index, order book, margin, funding, liquidations, TP/SL)", status: "real", note: "One Anchor program, ~370 KB. Every number on this site is read from its accounts." },
+  { what: "Unsettled program (index, order book, margin, funding, liquidations, TP/SL)", status: "real", note: "One Anchor program, ~380 KB. Every number on this site is read from its accounts." },
   { what: "PREDICT pm-AMM markets the index reads", status: "real", note: "The real mainnet program, cloned onto the fork. It is not audited, which is why open interest is capped by its liquidity." },
   { what: "Pyth SOL/USD price account", status: "real", note: "The real mainnet account and decoder. On the fork our keeper writes fresh prices into it so time can move." },
   { what: "USDC", status: "real", note: "The real mainnet mint. On the fork, test USDC is minted by a cheat-code, so it's worth nothing." },
