@@ -126,7 +126,7 @@ const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[
   { what: "Volmex SVIV comparison", status: "real", note: "Live from Volmex's public API. Our FEAR30 on the fork is built from demo ladders, so the gap is meaningful only on mainnet." },
   { what: "Audit", status: "not-yet", note: "Not audited. Fuzzed and tested, but don't put money in it you can't lose." },
   { what: "Gasless trading", status: "real", note: "Our server pays the network fee for Unsettled-only transactions; you still sign every one. On whenever a fee-payer key is configured." },
-  { what: "Email login", status: "not-yet", note: "Needs an embedded-wallet provider account. Wallet login works today." },
+  { what: "Email and passkey login", status: "real", note: "Turnkey embedded wallets: each user gets their own Solana key, held in secure enclaves. Neither Turnkey nor Unsettled can sign alone, and users can export the key." },
 ];
 
 const BADGE = {

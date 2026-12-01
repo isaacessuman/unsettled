@@ -179,10 +179,12 @@ export function useActions() {
         .withdraw(slot, new BN(micro))
         .accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA, vault: VAULT_PDA, userCollateral: userUsdc!, tokenProgram: TOKEN_PROGRAM_ID })
         .instruction();
-      const ata = createAssociatedTokenAccountIdempotentInstruction(owner!, userUsdc!, owner!, USDC_MINT);
-      return send("Withdrawing USDC", [ata, ix], "Withdrawal confirmed");
+      // Only create the USDC account if it's missing, so an existing one keeps the withdrawal gasless.
+      const exists = !!(await connection.getAccountInfo(userUsdc!).catch(() => null));
+      const ixs = exists ? [ix] : [createAssociatedTokenAccountIdempotentInstruction(owner!, userUsdc!, owner!, USDC_MINT), ix];
+      return send("Withdrawing USDC", ixs, "Withdrawal confirmed");
     },
-    [program, slot, owner, userUsdc, send],
+    [program, slot, owner, userUsdc, send, connection],
   );
 
   /** Place an order, depositing `depositMicro` first in the same transaction if given. */

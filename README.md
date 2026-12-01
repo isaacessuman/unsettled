@@ -42,5 +42,8 @@ Gasless trading: put `FEE_PAYER_SECRET=[...]` (a JSON keypair with a little SOL,
 in `app/.env.local`. The `/api/sponsor` route then pays the network fee for Unsettled-only
 transactions. Leave it unset to have wallets pay their own fees.
 
+Email / passkey login: set `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`
+in `app/.env.local` (Turnkey dashboard → Authentication → Auth Proxy, with your origin allowed).
+
 Test fixtures in `tests/fixtures/` are dumped from mainnet:
 `solana program dump -u m GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y tests/fixtures/pm_amm.so` (and Metaplex `metaqbx…`).

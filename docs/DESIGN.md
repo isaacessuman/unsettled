@@ -320,3 +320,16 @@ Verified on the fork: setting TP/SL cost the trader nothing; the sponsor paid 10
 
 **Email login: not built.** It needs an embedded-wallet provider (e.g. Privy) app ID,
 which only the team can create. Wallet login works.
+
+**Email and passkey login (Turnkey).** `@turnkey/react-wallet-kit` with the Auth Proxy, so
+no backend. Each user gets a Turnkey sub-organisation with one Solana account
+(`m/44'/501'/0'/0'`), created at sign-up. `TurnkeyAdapter` (app/src/lib/turnkey.ts) is a
+normal wallet-adapter, so every flow (trade, TP/SL, deposit, withdraw, Resolve) works
+unchanged, and transactions go through the gasless sponsor, so email users never need SOL.
+Withdraw only adds the "create USDC account" instruction when that account is missing, to
+keep it gasless. Configured in the Turnkey dashboard: Auth Proxy on, allowed origin
+`http://localhost:3030` (add the real domain before launch), 6-digit email codes, passkeys.
+IDs go in `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`.
+Not done: a policy limiting email wallets to Unsettled transactions. Each user is the root
+of their own sub-organisation and Turnkey policies don't bind root users, so it would need
+a different setup (a delegated signing key with a policy), which isn't worth it before Dec 8.

@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
 import { IS_LOCAL } from "@/lib/config";
+import { TurnkeyWalletName, turnkeyIntent } from "@/lib/turnkey";
 
 const Ctx = createContext<{ open: () => void } | null>(null);
 export const useWalletModal = () => {
@@ -20,7 +21,7 @@ const SUGGESTED = [
 
 export function WalletModalProvider({ children }: { children: ReactNode }) {
   const [isOpen, setOpen] = useState(false);
-  const { wallets, select, connected } = useWallet();
+  const { wallets, select, connected, wallet: selected, connect } = useWallet();
   const [pending, setPending] = useState<string | null>(null);
 
   // Close once a wallet connects (adjust state during render).
@@ -37,7 +38,10 @@ export function WalletModalProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const installed = wallets.filter((w) => w.readyState === WalletReadyState.Installed || w.readyState === WalletReadyState.Loadable);
+  const installed = wallets
+    .filter((w) => w.readyState === WalletReadyState.Installed || w.readyState === WalletReadyState.Loadable)
+    // Email / passkey first: it's the path for anyone without a wallet extension.
+    .sort((a, b) => Number(b.adapter.name === TurnkeyWalletName) - Number(a.adapter.name === TurnkeyWalletName));
   const missing = SUGGESTED.filter((s) => !wallets.some((w) => w.adapter.name === s.name && w.readyState === WalletReadyState.Installed));
 
   return (
@@ -74,15 +78,28 @@ export function WalletModalProvider({ children }: { children: ReactNode }) {
                   <li key={w.adapter.name}>
                     <button
                       onClick={() => {
-                        setPending(w.adapter.name);
+                        if (w.adapter.name === TurnkeyWalletName) {
+                          // Turnkey shows its own sign-in dialog; get out of its way.
+                          turnkeyIntent.clicked = true;
+                          setOpen(false);
+                          if (selected?.adapter.name === TurnkeyWalletName) {
+                            connect().catch(() => {});
+                            return;
+                          }
+                        } else setPending(w.adapter.name);
                         select(w.adapter.name as WalletName);
                       }}
                       className="flex w-full items-center gap-3 rounded-xl border border-graphite bg-raise px-3.5 py-3 text-left transition hover:border-bone/30 hover:bg-graphite/60"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={w.adapter.icon} alt="" className="size-7 rounded-md" />
-                      <span className="flex-1 font-medium">{w.adapter.name}</span>
-                      {pending === w.adapter.name ? (
+                      <span className="flex-1">
+                        <span className="block font-medium">{w.adapter.name}</span>
+                        {w.adapter.name === TurnkeyWalletName && <span className="block text-xs text-muted">No extension, no seed phrase. Fees covered.</span>}
+                      </span>
+                      {w.adapter.name === TurnkeyWalletName ? (
+                        <span className="rounded-full bg-signal/15 px-2 py-0.5 text-[11px] font-medium text-signal">Easiest</span>
+                      ) : pending === w.adapter.name ? (
                         <span className="text-xs text-muted">Connecting…</span>
                       ) : w.readyState === WalletReadyState.Loadable && IS_LOCAL ? (
                         <span className="rounded-full bg-signal/15 px-2 py-0.5 text-[11px] font-medium text-signal">Local fork</span>
