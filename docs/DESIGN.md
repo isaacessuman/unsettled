@@ -1,0 +1,163 @@
+# Unsettled — Design Doc (pre-hackathon prep)
+
+> **Insurance for when Solana goes wild.**
+> A fully on-chain perp on SOL's 30-day expected volatility, priced by prediction markets, settled by Pyth.
+
+Prepared Nov 30, 2026 for the Solana "Perps and Prediction Markets" hackathon (launches Dec 1). No project code exists yet; the repo starts Dec 1.
+
+---
+
+## 1. Problem (verified)
+
+1. **Solana LPs are short volatility and can't hedge it.** An AMM LP position behaves like a short straddle (Milionis, Moallemi, Roughgarden, *LVR*). Impermanent loss can be hedged with volatility products. On Solana you can *sell* volatility (covered calls on Leaps Finance), but nothing lets you simply *buy* SOL volatility. Volmex's SVIV measures it, but no SVIV perp exists on any venue.
+2. **Solana's open prediction-market engine has no oracle settlement.** The PREDICT pm-AMM resolves by its market creator; its own docs list this as a known limitation. Polymarket moved its price markets to oracle settlement after resolution disputes (e.g. the $7M UMA case). Most prediction markets are thin: 87% of 7,466 markets studied had < $10K volume or were concentrated in a few traders.
+
+**Known adoption risk:** impermanent-loss hedges on Ethereum (Panoptic, GammaSwap, Smilee) saw little use. Our answer is a one-tap flow, plain language, and real users during the week.
+
+## 2. Judging fit
+
+**Live hackathon facts (as of Dec 1):**
+- Main track **$50,000 across 6 places**: $9,900 / $9,000 / $8,500 / $8,000 / $7,500 / $7,100. PREDICT bounty $1,000. OrbitFlare free RPC.
+- **Submissions close Tue Dec 8, 4:00pm ET.** Judging runs through Dec 15.
+- Main-track judges: **Phoenix** (order-book perps), **Solflare** (wallet / consumer UX), **World**.
+- Eligibility: new projects or new features, **as long as the submitted work was built during the hackathon**. Pre-launch design/prep is fine; all project code starts Dec 1. Open-source components are fine if declared. One submission per team; at least one link; edits allowed until close.
+- The organisers list "margin and risk engines, liquidations and keepers", "order books", "AMMs and market makers" and "resolution and oracles" under what to build. We hit all four.
+
+- Judging question: *"Could this be a real app that people will actually use?"* We need a real user (LPs), a working end-to-end demo (mainnet), a reason it belongs on Solana (Pyth, cheap cranks, pm-AMM is Solana-native), and quality of execution.
+- Solana Foundation perps priorities: fully on-chain, **order book rather than pool-priced**, Solana-first with revenue set at the protocol level, innovative, open source.
+- PREDICT bounty: pm-AMM is core; traction counts most; explain why pm-AMM beats order book / LMSR / CPMM / parimutuel.
+
+## 3. Architecture
+
+```
+          Pyth SOL/USD ─────────────┐
+                                     ▼
+ pm-AMM ladder markets ──► [index crank] ──► FEAR30 index (TWAP)
+ ("SOL below $K on T")         │                    │
+        ▲                      │                    ▼
+        │  CPI create/resolve  │          [perp order book + margin]
+        │  (PDA authority)     │           limit/IOC orders, funding,
+ [Pyth resolver] ◄─────────────┘           isolated margin, liquidations
+                                                    ▲
+                                    Next.js app: trade, "Hedge my LP", fear chart
+```
+
+One Anchor (or Pinocchio, if size matters) program, `unsettled`:
+
+| Account | Purpose |
+|---|---|
+| `Config` | admin, fee split, risk params, Pyth feed id |
+| `Ladder` | list of pm-AMM market pubkeys with strike K and expiry T, ladder authority PDA |
+| `Index` | latest index, TWAP/EMA, last update slot, per-market implied vols |
+| `Book` | zero-copy: fixed bid/ask slots (e.g. 32 per side), price-time priority |
+| `Trader` (PDA per user) | collateral, position size, entry price, funding checkpoint |
+| `InsuranceFund` | USDC vault |
+
+### Instructions
+- `create_ladder_market(K, T)`: CPI `initialize_market` + `deposit_liquidity` with the ladder PDA as authority. **Checked in pm-AMM source (`initialize_market.rs`):** `authority` is a plain `Signer` and also the `payer` for every `init`. So the ladder authority must be a **data-less, system-owned PDA funded with SOL** (a "PDA wallet") that signs via `invoke_signed`; keep ladder state in a separate account. The creator's 1% fee goes to that PDA's USDC ATA (create it with `allowOwnerOffCurve`).
+- `resolve_ladder_market`: **permissionless**. Takes a Pyth `PriceUpdateV2`; checks the feed id, `publish_time ∈ [endTs, endTs+120s]`, and a confidence bound; CPI `resolve_market(Yes|No)`. Fallback: after `endTs+600s`, accept the first valid update after `endTs`.
+- `update_index`: permissionless crank. Reads the ladder Market accounts and Pyth, computes the implied vol per market, interpolates to 30 days, updates the TWAP.
+- `place_order` / `cancel_order` / `match` (IOC taker walks the book, max N fills per tx, like Roster).
+- `settle_funding`: hourly; rate = clamp(k · (mark_twap − index_twap) / index_twap).
+- `liquidate`: permissionless when equity < maintenance; the insurance fund absorbs any shortfall.
+- `deposit` / `withdraw` collateral.
+
+## 4. Index math (validated in prep)
+
+Each ladder market prices **P = Pr(SOL_T < K)**. Under a lognormal model with zero drift:
+
+```
+P = Φ(d),   d = (ln(K/S) + v²/2) / v,   v = σ√τ
+⇒ v²/2 − d·v + ln(K/S) = 0
+⇒ v = d − √(d² − 2·ln(K/S))     (take the smaller positive root; for K < S
+                                  the probability peaks at v = √(−2 ln(K/S)))
+σ = v / √τ
+```
+
+- The pm-AMM's on-chain price is `P_yes = Φ((y − x)/L_eff)`, with `L_eff = L₀·√(T − t)`, read straight from the Market account's reserves.
+- **Use "below" (crash) strikes at about 75–85% of spot.** They have a single clean root and low sensitivity. Strikes above spot give two roots, and the inversion can fail at high volatility.
+- 30-day constant maturity: interpolate **total variance** `w = σ²τ` linearly in τ between the bracketing tenors, then `σ₃₀ = √(w₃₀ / τ₃₀)`.
+- On-chain Φ⁻¹ uses a fixed-point rational approximation (Acklam/AS241). Measure compute units on day 1.
+
+**Prep simulation** (true vol 0.96, 30d and 45d tenors, strikes at 80 and 85, each price with uniform ±2-point noise to mimic the 2% fee band): the 4-market average error is **1.5% at the median and 4.1% at the 95th percentile**. A single market with a +1-point price error moves the estimate by about 3–5%.
+Caveat: if every market is biased the *same* way, the errors don't average out. TWAP plus arbitrage between the perp and the ladder is the mitigation.
+
+## 5. Risk design (Roster-style safety section)
+
+- Isolated margin only; the most a trader can lose is their posted margin.
+- Max leverage 3x at launch; per-position cap **$5–10**.
+- **Self-setting open-interest cap:** max OI ≤ k × (USDC needed to move the index by X%), computed from the ladder reserves and the 2% fee. Thin ladder → small cap, automatically (anti-Mango).
+- Index changes are clamped per update; the TWAP feeds funding and liquidations.
+- Rounding: amounts owed round up, amounts paid round down. A random-sequence invariant test checks after every instruction that vault ≥ Σ collateral + PnL owed.
+- Closing a position never depends on Pyth being live: it uses the last stored index.
+- Known inherited risks, documented honestly: pm-AMM is unaudited, has a single-key upgrade authority, and resolves markets by creator only. The ladder PDA removes our own discretion over resolution.
+
+## 6. "Hedge my LP"
+
+The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range constant-product IL ≈ `V·σ²τ/8`, so the sensitivity to vol is ≈ `V·σ·τ/4`. A concentrated range multiplies this by `1/(1 − √(p_a/p_b))`. The app suggests a long FEAR30 size that offsets that sensitivity, then submits it in one tap. Label it clearly as an approximate hedge (implied vs. realized volatility).
+
+## 7. Budget (mainnet, lean)
+
+| Item | Cost |
+|---|---|
+| Development and testing on Surfpool mainnet fork | $0 |
+| Program deploy (keep under ~150KB, exact `--max-len`) | ~0.4–1 SOL, **refundable** via `solana program close` |
+| Ladder: 4–6 markets × ~$10 | ~$40–60 + ~0.05 SOL rent each |
+| Market-making bot + insurance fund | ~$60 |
+| Fee payer (gasless UX) | ~0.05 SOL |
+| RPC (OrbitFlare week + Helius free), Vercel, Pyth | $0 (Hermes needs a free API key) |
+| **Total** | **~0.6–1.3 SOL (mostly refundable) + ~$100 USDC** |
+
+## 8. Wow factors
+
+1. Prediction markets → on-chain volatility oracle, charted live against Volmex SVIV.
+2. One-tap "Hedge my LP".
+3. Fully on-chain order-book perp; agents can make markets.
+4. Permissionless Pyth resolution a judge can trigger (an upstream contribution to PREDICT).
+5. Self-setting open-interest cap from the cost to manipulate.
+6. "The Roll" demo: a market resolves on camera; the index doesn't flinch (a fast ladder on the Surfpool fork, clearly labelled).
+7. Mainnet proof: signature table, invariant tests, "what's real and what isn't".
+8. Protocol revenue from launch: the ladder PDA is the market creator and earns 1% of ladder swap volume.
+
+## 9. Build order (Dec 1 – Dec 8, 4pm ET deadline)
+
+| Day | Goal |
+|---|---|
+| 1 | Repo created. Day-1 checks (below). Ladder CPI + Pyth resolver on Surfpool. |
+| 2 | Index crank (Φ⁻¹, inversion, interpolation, TWAP) + invariant tests. |
+| 3 | Order book, margin, funding, liquidation. |
+| 4 | Next.js app: trade screen, fear chart vs SVIV, "Hedge my LP", email login + fee payer. |
+| 5 | **Mainnet deploy.** Seed the ladder (+ commitment vaults), start the MM bot, recruit real users. |
+| 6 | README (problem, mechanism, safety, why Solana, signature table, what's real), polish. |
+| 7 | Pitch video (≤3 min) + technical video (≤5 min). **Submit a day early.** |
+
+**Cut order if short on time:** SVIV chart overlay → commitment vaults → "The Roll" fast ladder → email login (fall back to a wallet adapter). Never cut: index, resolver, perp core loop, mainnet, videos.
+
+## 10. Day-1 verification checklist
+
+- [x] pm-AMM `initialize_market` / `resolve_market` work via CPI with a PDA authority. The authority pays rent, so use a data-less system-owned PDA wallet (confirmed from source; still test it on Surfpool)
+- [ ] pm-AMM Market account layout (443 bytes) deserialized from the IDL
+- [ ] Pyth SOL/USD feed id and `PriceUpdateV2` account on mainnet; is the sponsored feed account available?
+- [ ] Hermes API key obtained; latency of a fresh update after `endTs`
+- [ ] On-chain Φ / Φ⁻¹ compute-unit cost under budget
+- [ ] Program binary size → deploy rent
+- [x] Pre-launch prep: rules say the *submitted work* must be built during the hackathon, so design prep is fine and all code starts Dec 1
+
+## 11. Submission checklist
+
+- [ ] Public GitHub repo (MIT), crediting pm-AMM, Pyth, Anchor/Pinocchio
+- [ ] Live mainnet demo URL
+- [ ] Pitch video ≤ 3 min; technical video ≤ 5 min
+- [ ] Sponsor track: Best use of the pm-AMM by PREDICT; credit OrbitFlare
+- [ ] Teammates invited by username
+- [ ] Submitted before the deadline (aim for a day early); edits allowed until close
+
+## Sources
+
+- Hackathon: https://hackathons.solana.com/hackathons/perps-and-prediction-markets · rules precedent: https://hackathons.solana.com/hackathons/stocklana · https://hackathons.solana.com/how-it-works
+- Solana Foundation perps priorities: https://solana.com/news/build-onchain-perps
+- pm-AMM: https://predict-pm-amm.dev · https://predict-pm-amm.dev/hackathon.md · https://github.com/sparkfun-labs/pm-amm/blob/main/doc/api-reference.md
+- LVR: https://arxiv.org/pdf/2208.06046 · IL hedging: https://arxiv.org/pdf/2407.05146
+- Volmex SVIV: https://volmex.finance/indices/sviv · BVIV perps: https://cryptobriefing.com/volmex-bitcoin-volatility-futures-hyperliquid/
+- UMA dispute: https://www.theblock.co/post/348171 · Polymarket + Chainlink: https://www.theblock.co/news/ecosystems/2025-09-12-polymarket-turns-to-chainlink-oracles-for-resolution-of-price-focused-bets-370444
+- Pyth historical data: https://docs.pyth.network/price-feeds/use-historical-price-data · Surfpool: https://solana.com/docs/tools/surfpool
