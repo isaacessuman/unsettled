@@ -2,6 +2,7 @@ pub mod constants;
 pub mod error;
 pub mod fear;
 pub mod instructions;
+pub mod perp;
 pub mod pm_amm;
 pub mod pyth;
 pub mod state;
@@ -41,5 +42,44 @@ pub mod unsettled {
 
     pub fn update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladder_count: u8) -> Result<()> {
         instructions::update_index::handle_update_index(ctx, ladder_count)
+    }
+
+    // ---------------------------------------------------------- FEAR30 perp
+
+    pub fn init_perp(ctx: Context<InitPerp>, params: RiskParams) -> Result<()> {
+        instructions::perp_ix::handle_init_perp(ctx, params)
+    }
+
+    pub fn set_risk_params(ctx: Context<SetRiskParams>, params: RiskParams) -> Result<()> {
+        instructions::perp_ix::handle_set_risk_params(ctx, params)
+    }
+
+    pub fn register_trader(ctx: Context<RegisterTrader>) -> Result<u16> {
+        instructions::perp_ix::handle_register_trader(ctx)
+    }
+
+    pub fn deposit(ctx: Context<MoveCollateral>, slot: u16, amount: u64) -> Result<()> {
+        instructions::perp_ix::handle_deposit(ctx, slot, amount)
+    }
+
+    pub fn withdraw(ctx: Context<MoveCollateral>, slot: u16, amount: u64) -> Result<()> {
+        instructions::perp_ix::handle_withdraw(ctx, slot, amount)
+    }
+
+    pub fn place_order(ctx: Context<Trade>, slot: u16, side: perp::OrderSide, price_bps: u32, qty: u64, ioc: bool) -> Result<()> {
+        instructions::perp_ix::handle_place_order(ctx, slot, side, price_bps, qty, ioc)
+    }
+
+    /// `order_id = 0` cancels all of the trader's orders.
+    pub fn cancel_order(ctx: Context<Trade>, slot: u16, order_id: u64) -> Result<()> {
+        instructions::perp_ix::handle_cancel_order(ctx, slot, order_id)
+    }
+
+    pub fn liquidate(ctx: Context<Trade>, target_slot: u16, liquidator_slot: u16) -> Result<()> {
+        instructions::perp_ix::handle_liquidate(ctx, target_slot, liquidator_slot)
+    }
+
+    pub fn crank_funding(ctx: Context<CrankFunding>) -> Result<()> {
+        instructions::perp_ix::handle_crank_funding(ctx)
     }
 }

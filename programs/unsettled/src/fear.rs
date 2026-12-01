@@ -137,6 +137,8 @@ pub struct LadderVol {
     pub tau: f64,
     pub variance: f64,
     pub strikes_used: u8,
+    /// Sum of usable pool values (micro-USDC): what it costs to lean on this ladder.
+    pub depth_micro: f64,
 }
 
 pub struct StrikeQuote {
@@ -154,7 +156,7 @@ pub fn ladder_vol(quotes: &[StrikeQuote], spot_micro: u64, expiry_ts: i64, now: 
     }
     let tau = secs as f64 / YEAR_SECS;
     let spot = spot_micro as f64;
-    let (mut sum, mut n) = (0.0, 0u8);
+    let (mut sum, mut n, mut depth) = (0.0, 0u8, 0.0);
     for q in quotes {
         if q.pool.resolved || q.pool.end_ts != expiry_ts {
             continue;
@@ -163,16 +165,18 @@ pub fn ladder_vol(quotes: &[StrikeQuote], spot_micro: u64, expiry_ts: i64, now: 
         if !(MIN_LADDER_STRIKE_RATIO..=MAX_LADDER_STRIKE_RATIO).contains(&ratio) {
             continue;
         }
-        if q.pool.value_micro(now) < MIN_POOL_VALUE_MICRO as f64 {
+        let value = q.pool.value_micro(now);
+        if value < MIN_POOL_VALUE_MICRO as f64 {
             continue;
         }
         let Some(d) = q.pool.d() else { continue };
         if let Some(sigma) = implied_vol(d, q.strike_micro as f64, spot, tau) {
             sum += sigma * sigma;
             n += 1;
+            depth += value;
         }
     }
-    (n > 0).then(|| LadderVol { tau, variance: sum / n as f64, strikes_used: n })
+    (n > 0).then(|| LadderVol { tau, variance: sum / n as f64, strikes_used: n, depth_micro: depth })
 }
 
 /// Combines ladder vols into a 30-day vol by linear interpolation in total
@@ -274,8 +278,8 @@ mod tests {
 
     #[test]
     fn interpolates_total_variance_to_30_days() {
-        let a = LadderVol { tau: 14.0 / 365.0, variance: 0.6 * 0.6, strikes_used: 3 };
-        let b = LadderVol { tau: 45.0 / 365.0, variance: 0.9 * 0.9, strikes_used: 3 };
+        let a = LadderVol { tau: 14.0 / 365.0, variance: 0.6 * 0.6, strikes_used: 3, depth_micro: 0.0 };
+        let b = LadderVol { tau: 45.0 / 365.0, variance: 0.9 * 0.9, strikes_used: 3, depth_micro: 0.0 };
         let s = thirty_day_vol(vec![b, a]).unwrap();
         let w: f64 = 0.36 * 14.0 + (0.81 * 45.0 - 0.36 * 14.0) * (16.0 / 31.0);
         assert!((s - (w / 30.0).sqrt()).abs() < 1e-12);

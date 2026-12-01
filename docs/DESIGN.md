@@ -232,3 +232,48 @@ doubles the raw index (82% → 166%). The 15-min EMA moved only 82% → 83%, so 
 liquidations must use the EMA, and perp open interest must be capped by the cost of
 holding the index away from fair for longer than the EMA window (arbitrageurs earn the
 2% fee-adjusted mispricing back). Deeper ladder liquidity directly raises that cap.
+
+## Build log: FEAR30 perp (Dec 1)
+
+One `Perp` zero-copy account (5.6 KB) holds risk params, 48 trader slots and a
+32+32 order book (Roster-style fixed slots), so a fill settles both sides atomically
+with no extra accounts. USDC sits in a PDA token vault.
+
+Contract: 1 contract = $0.0001 per bp of FEAR30 (at 80.00% → $0.80 notional).
+Instructions: `init_perp`, `set_risk_params` (admin, validated), `register_trader`,
+`deposit`, `withdraw`, `place_order` (limit / IOC, price-time priority, maker price,
+self-trade prevention), `cancel_order` (0 = all), `liquidate`, `crank_funding`.
+
+Risk:
+- Margin and liquidation priced at the FEAR30 **EMA**, never the raw reading.
+- IM 33.34% (3x), MM 20%, per-trader cap, open-order loss counted in IM.
+- Orders within ±50% of the index; funding mark = book mid / last trade clamped to
+  index ±20%; funding closes the gap over a day; accrual capped at 1 h per step.
+- **Open interest capped by ladder depth**: long notional ≤ `oi_depth_bps` × the value
+  of the pools behind FEAR30 (`FearIndex.depth_micro`). Deeper ladders → bigger perp.
+- **Oracle-free exit**: if FEAR30 is not updated for 30 min the perp goes reduce-only:
+  IOC orders that shrink a position still execute with no oracle; nothing can open,
+  liquidations pause, only flat accounts withdraw.
+- Takeover liquidation at the EMA: liquidator assumes the position and earns half the
+  1% fee, insurance gets the other half; deficits use insurance, then `bad_debt`
+  (recorded, never hidden). Taker fee 0.10%: half insurance, half protocol revenue.
+- Unrealised gains are not withdrawable until the position is closed.
+
+Accounting: `quote` balance per open position (−Σ qty × price × LOT), folded into
+collateral when flat, so the book is zero-sum by construction.
+
+Tests (28 passing):
+- 16 unit, including a **randomized invariant test**: 20 seeds × 1,500 random ops
+  (orders, cancels, index moves, time jumps, liquidations, deposits; 88 liquidations).
+  After every op: Σ positions = 0, OI = Σ longs, open-order totals match the book,
+  and deposits + bad debt ≥ all claims (incl. unsettled funding). Leftover rounding
+  dust is a few hundred micro-USDC, always in the vault's favour.
+- 3 on-chain perp tests with a real SPL vault: profit withdrawal (+$9.83 on a 10-point
+  move after fees), unrealised gains locked, owner-only trading, on-chain liquidation,
+  stale-index reduce-only exit, admin-only validated risk params. Vault token balance
+  checked against claims after each.
+
+Binary: built with `opt-level = "z"` → 360 KB → **≈ 1.83 SOL deploy rent** (refundable
+when the program is closed). Plus ≈ 0.034 SOL per ladder market and ≈ 0.04 SOL for the
+perp account. Mainnet total ≈ 2.2 SOL, mostly refundable: above the earlier 0.6–1.3
+estimate. Further cuts possible (drop anchor-spl for hand-rolled token CPIs, trim logs).

@@ -38,6 +38,7 @@ pub fn handle_update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladde
     let mut ids = [0u32; 2];
     let mut ladder_vol_bps = [0u32; 2];
     let mut strikes_used = 0u8;
+    let mut depth = 0f64;
     for slot in 0..n {
         let ladder_info = rest.next().ok_or(ErrorCode::BadIndexAccounts)?;
         require_keys_eq!(*ladder_info.owner, crate::ID, ErrorCode::BadIndexAccounts);
@@ -59,6 +60,7 @@ pub fn handle_update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladde
         if let Some(lv) = fear::ladder_vol(&quotes, spot_micro, ladder.expiry_ts, now) {
             ladder_vol_bps[slot] = to_bps(lv.variance.sqrt());
             strikes_used += lv.strikes_used;
+            depth += lv.depth_micro;
             vols.push(lv);
         }
     }
@@ -80,6 +82,7 @@ pub fn handle_update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladde
     idx.ladder_vol_bps = ladder_vol_bps;
     idx.ladders_used = vols.len() as u8;
     idx.strikes_used = strikes_used;
+    idx.depth_micro = depth as u64;
     idx.update_count += 1;
     msg!("FEAR30 {} bps (ema {}), spot {}, {} strikes", bps, idx.fear30_ema_bps, spot_micro, strikes_used);
     Ok(())

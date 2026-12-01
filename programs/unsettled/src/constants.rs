@@ -46,3 +46,32 @@ pub const MAX_SPOT_AGE_SECS: i64 = 60;
 pub const FEAR_EMA_HALF_LIFE_SECS: i64 = 900;
 /// At most two ladders bracket the 30-day point.
 pub const MAX_INDEX_LADDERS: usize = 2;
+
+// ------------------------------------------------------------------ perp ----
+
+#[constant]
+pub const PERP_SEED: &[u8] = b"perp";
+#[constant]
+pub const PERP_VAULT_SEED: &[u8] = b"perp_vault";
+/// Trader slots in the single book account (Roster-style fixed slots).
+pub const MAX_TRADERS: usize = 48;
+/// Resting orders per side.
+pub const MAX_ORDERS: usize = 32;
+/// Fills per order instruction (compute bound).
+pub const MAX_FILLS: usize = 8;
+/// Contract size: each contract gains/loses this many micro-USDC per basis point
+/// of FEAR30. At FEAR30 = 80.00% (8_000 bps) one contract is $0.80 notional.
+pub const LOT_MICRO_PER_BP: i128 = 100;
+/// Funding scaled to pico-USDC per contract for precision.
+pub const FUNDING_SCALE: i128 = 1_000_000;
+/// Funding closes the mark/index gap over one day.
+pub const FUNDING_PERIOD_SECS: i128 = 86_400;
+/// Longest funding step credited in one go (protects against long idle gaps).
+pub const MAX_FUNDING_STEP_SECS: i64 = 3_600;
+/// Mark used for funding is clamped to the index EMA ± 20%.
+pub const MARK_BAND_BPS: i128 = 2_000;
+/// Orders must be within ± 50% of the index EMA (fat-finger guard).
+pub const ORDER_BAND_BPS: i128 = 5_000;
+/// The index is stale (perp goes reduce-only) when not updated for this long.
+pub const INDEX_STALE_SECS: i64 = 1_800;
+pub const BPS: i128 = 10_000;

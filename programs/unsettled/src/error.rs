@@ -40,4 +40,34 @@ pub enum ErrorCode {
     BadIndexAccounts,
     #[msg("No ladder strike produced a usable implied volatility")]
     NoUsableQuotes,
+    #[msg("Trader slot is empty or out of range")]
+    InvalidTraderSlot,
+    #[msg("All trader slots are taken")]
+    BookFullOfTraders,
+    #[msg("Order must have positive size and price")]
+    InvalidOrder,
+    #[msg("Order price is too far from FEAR30")]
+    PriceOutsideBand,
+    #[msg("FEAR30 is stale: only reduce-only IOC orders are allowed")]
+    ReduceOnly,
+    #[msg("FEAR30 is stale")]
+    IndexStale,
+    #[msg("Not enough margin")]
+    InsufficientMargin,
+    #[msg("Position would exceed the per-trader cap")]
+    PositionTooLarge,
+    #[msg("Open interest would exceed what the FEAR30 ladders can safely back")]
+    OpenInterestCap,
+    #[msg("No free order slot on this side of the book")]
+    BookFull,
+    #[msg("Order not found")]
+    OrderNotFound,
+    #[msg("Account is above maintenance margin")]
+    NotLiquidatable,
+    #[msg("Amount exceeds free collateral")]
+    WithdrawTooLarge,
+    #[msg("Arithmetic overflow")]
+    MathOverflow,
+    #[msg("Invalid risk parameters")]
+    InvalidRiskParams,
 }

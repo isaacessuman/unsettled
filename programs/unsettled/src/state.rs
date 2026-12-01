@@ -58,5 +58,86 @@ pub struct FearIndex {
     pub ladders_used: u8,
     pub strikes_used: u8,
     pub update_count: u64,
+    /// Total value of the pools that fed the reading (micro-USDC). Caps perp open interest.
+    pub depth_micro: u64,
     pub bump: u8,
+}
+
+// ------------------------------------------------------------------ perp ----
+
+use crate::constants::{MAX_ORDERS, MAX_TRADERS};
+
+/// One trader's isolated-margin account inside the book.
+#[zero_copy]
+#[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct Trader {
+    pub owner: Pubkey,
+    /// Deposited USDC plus realised PnL, fees and funding (micro-USDC). Can go
+    /// negative only transiently inside a liquidation.
+    pub collateral: i64,
+    /// Contracts; positive = long FEAR30.
+    pub position: i64,
+    /// −Σ(signed qty × price × LOT) of open trades (micro-USDC). Folded into
+    /// collateral whenever the position returns to zero.
+    pub quote: i64,
+    /// `Perp::cum_funding` when this trader last settled funding.
+    pub funding_snapshot: i64,
+    pub open_bids: u64,
+    pub open_asks: u64,
+}
+
+#[zero_copy]
+#[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct Order {
+    /// Monotonic; lower id = earlier = higher time priority. 0 = empty slot.
+    pub id: u64,
+    pub qty: u64,
+    pub price_bps: u32,
+    pub trader: u16,
+    pub _pad: [u8; 2],
+}
+
+/// The FEAR30 perpetual: risk params, all trader slots and the order book in
+/// one account, so every fill settles both sides atomically with no extra
+/// accounts.
+#[account(zero_copy)]
+#[repr(C)]
+pub struct Perp {
+    pub admin: Pubkey,
+    pub collateral_mint: Pubkey,
+    pub vault: Pubkey,
+    pub next_order_id: u64,
+    /// Cumulative funding per long contract, pico-USDC. Rises when longs pay.
+    pub cum_funding: i64,
+    pub last_funding_ts: i64,
+    /// Σ long contracts.
+    pub open_interest: u64,
+    /// Insurance fund balance (micro-USDC, held in the vault).
+    pub insurance: i64,
+    /// Protocol revenue (micro-USDC, held in the vault).
+    pub protocol_fees: i64,
+    /// Losses that exceeded the insurance fund. Reported, never hidden.
+    pub bad_debt: i64,
+    /// Per-trader cap, contracts.
+    pub max_position: u64,
+    /// Hard cap on open interest, contracts (the depth-based cap can be lower).
+    pub max_open_interest: u64,
+    pub last_trade_bps: u32,
+    /// Initial margin (3333 = 3x max leverage).
+    pub im_bps: u32,
+    /// Maintenance margin.
+    pub mm_bps: u32,
+    pub taker_fee_bps: u32,
+    pub liq_fee_bps: u32,
+    /// Long OI notional may be at most this share of FEAR30 ladder pool depth.
+    pub oi_depth_bps: u32,
+    pub trader_count: u16,
+    pub bump: u8,
+    pub vault_bump: u8,
+    pub _pad: [u8; 4],
+    pub traders: [Trader; MAX_TRADERS],
+    pub bids: [Order; MAX_ORDERS],
+    pub asks: [Order; MAX_ORDERS],
 }
