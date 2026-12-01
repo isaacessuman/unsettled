@@ -1,9 +1,23 @@
 "use client";
+import { useState } from "react";
 import { useMarket } from "@/lib/store";
+import { useActions } from "@/lib/actions";
 import { explorerAccount } from "@/lib/config";
 import type { LadderState } from "@/lib/chain";
 import { fmtMicro } from "@/lib/math";
-import { Card, Num, Stat, Usd } from "./ui";
+import { Button, Card, Num, Stat, Usd } from "./ui";
+import { SvivCompare } from "./SvivCompare";
+import { useWalletModal } from "./WalletModal";
+
+const RESOLVE_WINDOW = 120; // programs/unsettled/src/constants.rs
+const FALLBACK_AFTER = 3_600;
+const MIN_SECS_IN_INDEX = 3_600;
+
+function countdown(secs: number) {
+  if (secs >= 86_400) return `${(secs / 86_400).toFixed(1)} days`;
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = Math.floor(secs % 60);
+  return h ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}:${String(s).padStart(2, "0")}`;
+}
 
 const STEPS = [
   {
@@ -29,8 +43,9 @@ export function IndexView() {
   const idx = snap?.index;
   const now = snap?.now ?? 0;
   const live = (snap?.ladders ?? []).filter((l) => !l.settled && l.expiryTs > now);
+  const pending = (snap?.ladders ?? []).filter((l) => !l.settled && l.expiryTs <= now && l.strikes.some((s) => s.created && !s.resolved));
   const usedIds = new Set(idx?.ladderIds.slice(0, idx.laddersUsed) ?? []);
-  const settled = (snap?.ladders ?? []).filter((l) => l.settled);
+  const settled = (snap?.ladders ?? []).filter((l) => l.settled).reverse();
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 py-10 sm:px-6">
@@ -66,6 +81,18 @@ export function IndexView() {
         </p>
       </div>
 
+      <div className="mt-4">
+        <SvivCompare />
+      </div>
+
+      {pending.length > 0 && (
+        <div className="mt-8 space-y-4">
+          {pending.map((l) => (
+            <ResolveCard key={l.id} l={l} now={now} pythTs={snap?.pythPublishTs ?? 0} fear={idx ? idx.emaBps / 100 : null} />
+          ))}
+        </div>
+      )}
+
       <div className="mt-8 space-y-5">
         {live.map((l) => (
           <LadderCard key={l.id} l={l} now={now} used={usedIds.has(l.id)} volBps={idx ? idx.ladderVolBps[idx.ladderIds.indexOf(l.id)] : undefined} spotMicro={snap?.spotMicro ?? 0} />
@@ -93,15 +120,76 @@ export function IndexView() {
   );
 }
 
+/**
+ * An expired ladder waiting for its Pyth settlement. Anyone can press Resolve:
+ * the program accepts a Pyth SOL/USD price published in the 2 minutes after
+ * expiry, or any later price once an hour has passed.
+ */
+function ResolveCard({ l, now, pythTs, fear }: { l: LadderState; now: number; pythTs: number; fear: number | null }) {
+  const { resolveLadder, connected } = useActions();
+  const { open } = useWalletModal();
+  const [busy, setBusy] = useState(false);
+  const since = now - l.expiryTs;
+  const inWindow = since <= RESOLVE_WINDOW;
+  const fallback = since >= FALLBACK_AFTER;
+  const priceReady = pythTs >= l.expiryTs && (inWindow ? pythTs <= l.expiryTs + RESOLVE_WINDOW : fallback);
+  const open_ = l.strikes.filter((s) => s.created && !s.resolved).length;
+  const run = async () => {
+    setBusy(true);
+    try {
+      await resolveLadder(l);
+    } catch {
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="relative overflow-hidden rounded-2xl border border-signal/40 bg-panel">
+      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-signal to-transparent" />
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-4 p-5">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-signal">
+            <span className="size-1.5 animate-pulse rounded-full bg-signal" /> Ladder #{l.id} expired {countdown(since)} ago
+          </p>
+          <h3 className="mt-1.5 text-lg font-semibold">Settle it from Pyth. Anyone can.</h3>
+          <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-muted">
+            {open_} market{open_ === 1 ? "" : "s"} ask whether SOL ended below {l.strikes.map((s) => fmtMicro(s.strikeMicro, 0)).join(", ")}. The program reads the Pyth SOL/USD price and pays out YES or NO. No admin key, no oracle committee.
+            {fear !== null && <> FEAR30 stays at <span className="num text-bone">{fear.toFixed(2)}</span>: it only reads ladders with more than an hour left, so a settlement never jolts the index.</>}
+          </p>
+        </div>
+        <div className="w-full space-y-2 sm:w-64">
+          {!connected ? (
+            <Button className="w-full" onClick={open}>Connect wallet to resolve</Button>
+          ) : (
+            <Button className="w-full" disabled={busy || !priceReady} onClick={run}>
+              {busy ? "Settling…" : "Resolve with Pyth"}
+            </Button>
+          )}
+          <p className="text-center text-[11.5px] text-faint">
+            {inWindow
+              ? priceReady
+                ? `Settlement window closes in ${countdown(RESOLVE_WINDOW - since)}`
+                : "Waiting for the first Pyth price after expiry…"
+              : fallback
+                ? "Any Pyth price after expiry is accepted now"
+                : `2-minute window passed. Open to any later price in ${countdown(FALLBACK_AFTER - since)}`}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function LadderCard({ l, now, used, volBps, spotMicro }: { l: LadderState; now: number; used: boolean; volBps?: number; spotMicro: number }) {
-  const days = (l.expiryTs - now) / 86400;
+  const left = l.expiryTs - now;
+  const short = left < MIN_SECS_IN_INDEX;
   return (
     <Card
       title={
         <span className="flex flex-wrap items-center gap-x-3">
           <span className="text-bone">Ladder #{l.id}</span>
           <span>expires {new Date(l.expiryTs * 1000).toUTCString().slice(5, 22)} UTC</span>
-          <span className="num">({days.toFixed(1)} days)</span>
+          <span className={`num ${short ? "text-signal" : ""}`}>({short ? `in ${countdown(left)}` : countdown(left)})</span>
         </span>
       }
       right={
@@ -109,6 +197,8 @@ function LadderCard({ l, now, used, volBps, spotMicro }: { l: LadderState; now: 
           <span className="rounded-full bg-signal/15 px-2 py-0.5 text-[11px] font-medium text-signal">
             In FEAR30{volBps ? ` · ${(volBps / 100).toFixed(2)}` : ""}
           </span>
+        ) : short ? (
+          <span className="rounded-full bg-graphite px-2 py-0.5 text-[11px] text-muted">Under 1 hour left · not in FEAR30</span>
         ) : (
           <span className="rounded-full bg-graphite px-2 py-0.5 text-[11px] text-muted">Not used</span>
         )
@@ -138,7 +228,7 @@ function LadderCard({ l, now, used, volBps, spotMicro }: { l: LadderState; now: 
                   <td className="num px-4 py-2 text-right">{fmtMicro(s.strikeMicro)}</td>
                   <td className="num px-4 py-2 text-right text-muted">{spotMicro ? `${((s.strikeMicro / spotMicro - 1) * 100).toFixed(1)}%` : "—"}</td>
                   <td className="num px-4 py-2 text-right">{s.probBelow !== null ? `${(s.probBelow * 100).toFixed(1)}%` : "—"}</td>
-                  <td className="num px-4 py-2 text-right text-signal">{s.sigma !== null ? (s.sigma * 100).toFixed(2) : "—"}</td>
+                  <td className="num px-4 py-2 text-right text-signal">{s.sigma !== null && !short ? (s.sigma * 100).toFixed(2) : "—"}</td>
                   <td className="num px-4 py-2 text-right text-muted">{fmtMicro(s.valueMicro, 0)}</td>
                 </tr>
               ))}
@@ -147,7 +237,13 @@ function LadderCard({ l, now, used, volBps, spotMicro }: { l: LadderState; now: 
         </div>
         <div className="border-t border-graphite p-4 lg:border-l lg:border-t-0">
           <p className="mb-2 text-[11px] uppercase tracking-[0.08em] text-faint">Volatility smile</p>
-          <Smile l={l} spotMicro={spotMicro} />
+          {short ? (
+            <p className="text-sm leading-relaxed text-muted">
+              Minutes from expiry the prices sit near 0% or 100%, so implied volatility stops meaning anything. That&apos;s why ladders leave FEAR30 an hour before they settle.
+            </p>
+          ) : (
+            <Smile l={l} spotMicro={spotMicro} />
+          )}
         </div>
       </div>
     </Card>

@@ -33,5 +33,14 @@ On the fork the app offers a local demo wallet and a test-USDC faucet (Surfpool 
 (`NEXT_PUBLIC_CLUSTER=mainnet`, `NEXT_PUBLIC_RPC_URL=...`) it uses Phantom, Solflare or Backpack via Wallet Standard.
 After changing the program, run `pnpm sync-idl` in `app/`.
 
+The keeper (`demo-surfnet.cjs`) refreshes Pyth on the fork, cranks FEAR30 and funding, quotes
+the book, fires take-profit / stop-loss and liquidations (both permissionless), and resolves
+expired ladders. `node scripts/demo-surfnet.cjs --roll 6` opens a 6-minute ladder so you can
+press **Resolve with Pyth** on `/fear30` on camera.
+
+Gasless trading: put `FEE_PAYER_SECRET=[...]` (a JSON keypair with a little SOL, server-only)
+in `app/.env.local`. The `/api/sponsor` route then pays the network fee for Unsettled-only
+transactions. Leave it unset to have wallets pay their own fees.
+
 Test fixtures in `tests/fixtures/` are dumped from mainnet:
 `solana program dump -u m GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y tests/fixtures/pm_amm.so` (and Metaplex `metaqbx…`).

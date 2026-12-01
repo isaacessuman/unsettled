@@ -5,10 +5,22 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import idl from "./idl/unsettled.json";
-import { INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, RPC_URL, USDC_MINT, VAULT_PDA } from "./config";
+import { CONFIG_PDA, INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, PM_AMM_ID, PYTH_SOL_USD, RPC_URL, USDC_MINT, VAULT_PDA, WALLET_PDA } from "./config";
+import { PublicKey } from "@solana/web3.js";
+
+const PROGRAM_ID = new PublicKey(idl.address);
+let sponsorCache: Promise<PublicKey | null> | null = null;
+/** The gasless fee payer, if this deployment runs one (see app/src/app/api/sponsor). */
+function sponsorKey() {
+  sponsorCache ??= fetch("/api/sponsor")
+    .then((r) => r.json())
+    .then((j: { feePayer?: string | null }) => (j.feePayer ? new PublicKey(j.feePayer) : null))
+    .catch(() => null);
+  return sponsorCache;
+}
 import { useMarket } from "./store";
 import { useToast } from "./toast";
-import { parseTx, type OrderState } from "./chain";
+import { parseTx, type LadderState, type OrderState } from "./chain";
 
 export type Side = "buy" | "sell";
 
@@ -75,18 +87,43 @@ export function useActions() {
   );
 
   const send = useCallback(
-    async (title: string, ixs: TransactionInstruction[], done: string) => {
+    async (title: string, ixs: TransactionInstruction[], done: string, units = 600_000) => {
       if (!owner) throw new Error("Connect a wallet first");
       const id = toast.push({ kind: "pending", title, detail: "Confirm in your wallet…" });
       try {
-        const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ...ixs);
+        const build = (payer: PublicKey) => {
+          const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...ixs);
+          t.recentBlockhash = blockhash;
+          t.feePayer = payer;
+          return t;
+        };
         const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
-        tx.recentBlockhash = blockhash;
-        tx.feePayer = owner;
-        const sim = await connection.simulateTransaction(tx);
-        if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
-        const sig = await wallet.sendTransaction(tx, connection, { skipPreflight: true });
-        toast.update(id, { detail: "Submitted. Waiting for confirmation…", sig });
+        const walletSigns = ixs.some((ix) => ix.keys.some((k) => k.isSigner && k.pubkey.equals(owner)));
+        const sponsor = walletSigns && ixs.every((ix) => ix.programId.equals(PROGRAM_ID)) && wallet.signTransaction ? await sponsorKey() : null;
+        let sig: string | null = null;
+        if (sponsor) {
+          // Gasless: Unsettled pays the network fee, the trader signs as usual.
+          const tx = build(sponsor);
+          const sim = await connection.simulateTransaction(tx);
+          if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
+          const signed = await wallet.signTransaction!(tx);
+          const r = await fetch("/api/sponsor", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ tx: signed.serialize({ requireAllSignatures: false }).toString("base64") }),
+          });
+          const j = (await r.json().catch(() => ({}))) as { sig?: string; error?: string; logs?: string[] };
+          if (j.sig) sig = j.sig;
+          else if (r.status === 422) throw Object.assign(new Error(j.error ?? "Simulation failed"), { logs: j.logs ?? [] });
+          // Any other sponsor problem (off, rate-limited, down): fall back to paying the fee yourself.
+        }
+        if (!sig) {
+          const tx = build(owner);
+          const sim = await connection.simulateTransaction(tx);
+          if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
+          sig = await wallet.sendTransaction(tx, connection, { skipPreflight: true });
+        }
+        toast.update(id, { detail: sponsor && sig ? "Submitted, network fee covered by Unsettled. Confirming…" : "Submitted. Waiting for confirmation…", sig });
         const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
         if (res.value.err) throw new Error(JSON.stringify(res.value.err));
         toast.update(id, { kind: "ok", title: done, detail: await summarise(sig), sig });
@@ -150,14 +187,18 @@ export function useActions() {
 
   /** Place an order, depositing `depositMicro` first in the same transaction if given. */
   const placeOrder = useCallback(
-    async (side: Side, priceBps: number, qty: number, ioc: boolean, depositMicro = 0, label?: string) => {
+    async (side: Side, priceBps: number, qty: number, ioc: boolean, depositMicro = 0, label?: string, triggers?: { tpBps: number; slBps: number }) => {
       const { slot: s, ixs } = await ensureSlot();
       if (depositMicro > 0) ixs.push(await depositIx(s, depositMicro));
       ixs.push(await orderIx(s, side, priceBps, qty, ioc));
+      // TP/SL in the same transaction: the program checks them against the position the order just opened.
+      if (triggers && (triggers.tpBps || triggers.slBps)) {
+        ixs.push(await program.methods.setTriggers(s, triggers.tpBps, triggers.slBps).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction());
+      }
       const verb = side === "buy" ? "Long" : "Short";
       return send(label ?? `${verb} ${qty.toLocaleString()} FEAR30`, ixs, label ? `${label}: done` : `${verb} order placed`);
     },
-    [ensureSlot, depositIx, orderIx, send],
+    [ensureSlot, depositIx, orderIx, send, program, owner],
   );
 
   const cancel = useCallback(
@@ -180,6 +221,35 @@ export function useActions() {
     return send("Closing position", [cancelIx, await orderIx(slot, side, limit, qty, true)], "Position closed");
   }, [snap, slot, program, owner, orderIx, send]);
 
+  /** Take-profit / stop-loss levels on the smoothed FEAR30, in bps (0 = off). */
+  const setTriggers = useCallback(
+    async (tpBps: number, slBps: number) => {
+      const ix = await program.methods.setTriggers(slot, tpBps, slBps).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction();
+      const label = tpBps || slBps ? `TP ${tpBps ? (tpBps / 100).toFixed(2) : "off"} · SL ${slBps ? (slBps / 100).toFixed(2) : "off"}` : "TP/SL removed";
+      return send("Setting TP/SL", [ix], label);
+    },
+    [program, slot, owner, send],
+  );
+
+  /** Anyone can settle an expired ladder from Pyth: one resolve per unresolved strike. */
+  const resolveLadder = useCallback(
+    async (l: LadderState) => {
+      const ixs: TransactionInstruction[] = [];
+      for (const s of l.strikes) {
+        if (!s.created || s.resolved) continue;
+        ixs.push(
+          await program.methods
+            .resolveLadderMarket(s.index)
+            .accountsPartial({ config: CONFIG_PDA, ladder: new PublicKey(l.address), wallet: WALLET_PDA, market: new PublicKey(s.market), priceUpdate: PYTH_SOL_USD, pmAmmProgram: PM_AMM_ID })
+            .instruction(),
+        );
+      }
+      if (!ixs.length) return;
+      return send(`Settling ladder #${l.id} from Pyth`, ixs, `Ladder #${l.id} settled`, 1_000_000);
+    },
+    [program, send],
+  );
+
   /** Localnet only: mint test USDC and SOL to the connected wallet via Surfpool cheatcodes. */
   const faucet = useCallback(async () => {
     if (!IS_LOCAL || !owner) return;
@@ -199,5 +269,5 @@ export function useActions() {
     }
   }, [owner, connection, toast, refresh]);
 
-  return { deposit, withdraw, placeOrder, cancel, closePosition, faucet, connected: !!owner };
+  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, connected: !!owner };
 }

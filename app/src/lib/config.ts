@@ -18,6 +18,7 @@ export const CONFIG_PDA = pda([Buffer.from("config")]);
 export const INDEX_PDA = pda([Buffer.from("index")]);
 export const PERP_PDA = pda([Buffer.from("perp")]);
 export const VAULT_PDA = pda([Buffer.from("perp_vault")]);
+export const WALLET_PDA = pda([Buffer.from("wallet")]);
 export const ladderPda = (id: number) => {
   const b = Buffer.alloc(4);
   b.writeUInt32LE(id);

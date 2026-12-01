@@ -32,6 +32,9 @@ export type TraderState = {
   fundingSnapshot: number;
   openBids: number;
   openAsks: number;
+  /** Take-profit / stop-loss on the smoothed FEAR30 (bps), 0 = off. */
+  tpBps: number;
+  slBps: number;
 };
 
 export type OrderState = { id: number; qty: number; priceBps: number; trader: number };
@@ -67,6 +70,8 @@ export type StrikeRow = {
   probBelow: number | null;
   sigma: number | null;
   valueMicro: number;
+  created: boolean;
+  resolved: boolean;
 };
 
 export type LadderState = {
@@ -124,6 +129,8 @@ function decodePerp(data: Buffer): PerpState {
       fundingSnapshot: n(t.funding_snapshot),
       openBids: n(t.open_bids),
       openAsks: n(t.open_asks),
+      tpBps: n(t.tp_bps),
+      slBps: n(t.sl_bps),
     })),
     bids: orders(x.bids).sort((a, b) => b.priceBps - a.priceBps || a.id - b.id),
     asks: orders(x.asks).sort((a, b) => a.priceBps - b.priceBps || a.id - b.id),
@@ -160,6 +167,8 @@ export type Snapshot = {
   ladders: LadderState[];
   spotMicro: number | null;
   stale: boolean;
+  /** Publish time of the Pyth SOL/USD update account (unix s). */
+  pythPublishTs: number;
 };
 
 export async function fetchSnapshot(conn: Connection): Promise<Snapshot> {
@@ -173,7 +182,9 @@ export async function fetchSnapshot(conn: Connection): Promise<Snapshot> {
   const now = (await conn.getBlockTime(slot).catch(() => null)) ?? Math.floor(Date.now() / 1000);
   const index = idxInfo ? decodeIndex(idxInfo.data) : null;
   const perp = perpInfo ? decodePerp(perpInfo.data) : null;
-  const spotMicro = pyth ? parsePyth(pyth.data).priceMicro : index?.spotMicro ?? null;
+  const pythParsed = pyth ? parsePyth(pyth.data) : null;
+  const spotMicro = pythParsed?.priceMicro ?? index?.spotMicro ?? null;
+  const pythPublishTs = pythParsed?.publishTime ?? 0;
 
   let ladders: LadderState[] = [];
   if (cfgInfo) {
@@ -209,6 +220,8 @@ export async function fetchSnapshot(conn: Connection): Promise<Snapshot> {
           probBelow: d === null ? null : cdfSafe(d),
           sigma: d === null || !spotMicro ? null : impliedVol(d, strikeMicro, spotMicro, tau),
           valueMicro: pool ? poolValueMicro(pool, now) : 0,
+          created,
+          resolved: (l.resolved_mask & (1 << i)) !== 0,
         });
       }
       return { id, address, expiryTs, strikes, settled: l.settled, settlePriceMicro: n(l.settle_price) };
@@ -216,7 +229,7 @@ export async function fetchSnapshot(conn: Connection): Promise<Snapshot> {
   }
 
   const stale = !index || index.updateCount === 0 || now - index.updatedTs > INDEX_STALE_SECS;
-  return { now, index, perp, ladders, spotMicro, stale };
+  return { now, index, perp, ladders, spotMicro, stale, pythPublishTs };
 }
 
 function cdfSafe(d: number) {

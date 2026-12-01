@@ -277,3 +277,46 @@ Binary: built with `opt-level = "z"` → 360 KB → **≈ 1.83 SOL deploy rent**
 when the program is closed). Plus ≈ 0.034 SOL per ladder market and ≈ 0.04 SOL for the
 perp account. Mainnet total ≈ 2.2 SOL, mostly refundable: above the earlier 0.6–1.3
 estimate. Further cuts possible (drop anchor-spl for hand-rolled token CPIs, trim logs).
+
+## Build log: TP/SL, The Roll, SVIV, proof, gasless (Dec 1)
+
+**Take-profit / stop-loss, on-chain.** Each trader slot stores `tp_bps` / `sl_bps`
+(levels on the FEAR30 EMA). `set_triggers` (owner only) checks a long's TP is above
+the index and SL below (reversed for shorts). `execute_trigger` is **permissionless**:
+once the EMA crosses a level, anyone can close the whole position with an IOC limited
+to 5% slippage (inside the order band). Triggers clear when a position goes flat or
+flips. The keeper fires them, but so can any user, so they don't depend on us.
+Tests: 18 unit (TP/SL and flip-clearing added; the fuzz now also sets and fires random
+triggers, 9 fires on seed 1), 9 ladder, 4 on-chain perp (a stranger fires a take-profit).
+Binary 370 KB.
+
+**The Roll.** `node scripts/demo-surfnet.cjs --roll 6` opens a 6-minute ladder around
+spot. Ladders with under 1 h left are already out of FEAR30, so settling one never
+moves the index. On `/fear30` an expired ladder shows **Resolve with Pyth**, which
+anyone can press; it sends `resolve_ladder_market` for every open strike with the
+Pyth account. If nobody does, the keeper resolves it 60–110 s after expiry.
+
+**FEAR30 vs Volmex SVIV.** Live from Volmex's public API
+(`rest-v1.volmex.finance/public/iv/history?symbol=SVIV`), plotted against the hourly
+FEAR30 EMA with gap and correlation. On the fork FEAR30 comes from demo ladders, so the
+comparison is meaningful only on mainnet.
+
+**Proof page (`/proof`).** Live solvency check (vault USDC vs all collateral, realised
+P&L, funding owed, insurance and fees), bad debt, longs = shorts, every account with an
+explorer link, the last 40 program transactions by instruction, test counts, and a
+plain "what's real / what isn't" table.
+
+**Funding countdown.** Funding accrues continuously, so there is no countdown to show.
+The bar shows the hourly rate and each position shows its estimated next-hour payment.
+
+**Gasless trading.** `app/src/app/api/sponsor` co-signs as fee payer when
+`FEE_PAYER_SECRET` (server-only) is set. It refuses anything except Unsettled
+instructions plus a compute-unit limit, refuses priority fees, refuses any transaction
+where the sponsor key appears inside an instruction, requires the trader's signature,
+simulates before sending, and rate-limits each trader (`SPONSOR_MAX_PER_HOUR`, default 60).
+The sponsor can only ever lose the 5,000-lamport signature fee. Transactions that touch
+other programs (e.g. creating a USDC account) fall back to the wallet paying.
+Verified on the fork: setting TP/SL cost the trader nothing; the sponsor paid 10,000 lamports.
+
+**Email login: not built.** It needs an embedded-wallet provider (e.g. Privy) app ID,
+which only the team can create. Wallet login works.

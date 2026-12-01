@@ -303,3 +303,43 @@ fn admin_only_risk_params() {
     assert_eq!(perp(&env).max_position, 12);
     let _ = &env.mint;
 }
+
+#[test]
+fn take_profit_fires_permissionlessly_on_chain() {
+    let mut env = setup(3);
+    deposit(&mut env, 0, 100);
+    deposit(&mut env, 1, 100);
+    deposit(&mut env, 2, 100);
+    order(&mut env, 1, OrderSide::Ask, 8_000, 100, false).unwrap();
+    order(&mut env, 0, OrderSide::Bid, 8_000, 100, true).unwrap();
+
+    let set = |env: &mut Env, signer: usize, slot: u16, tp_bps: u32, sl_bps: u32| {
+        let k = env.traders[signer].0.insecure_clone();
+        let ix = Instruction::new_with_bytes(unsettled::id(), &unsettled::instruction::SetTriggers { slot, tp_bps, sl_bps }.data(), trade_accounts(env, k.pubkey()));
+        send(&mut env.svm, ix, &k)
+    };
+    // Only the owner sets triggers; levels must make sense for a long.
+    expect_err(set(&mut env, 2, 0, 9_000, 7_000), "Unauthorized");
+    expect_err(set(&mut env, 0, 0, 7_000, 0), "InvalidTrigger");
+    set(&mut env, 0, 0, 9_000, 7_000).unwrap();
+
+    // A stranger with no account of its own pays the fee to fire it.
+    let keeper = Keypair::new();
+    env.svm.airdrop(&keeper.pubkey(), 1_000_000_000).unwrap();
+    let fire = |env: &mut Env, keeper: &Keypair| {
+        let accts = unsettled::accounts::CrankFunding { perp: pda(&[PERP_SEED]), index: pda(&[INDEX_SEED]) }.to_account_metas(None);
+        let ix = Instruction::new_with_bytes(unsettled::id(), &unsettled::instruction::ExecuteTrigger { slot: 0 }.data(), accts);
+        send(&mut env.svm, ix, keeper)
+    };
+    expect_err(fire(&mut env, &keeper), "NotTriggered");
+
+    set_index(&mut env, 9_100, NOW, 1_000_000 * USD); // vol spikes past the take-profit
+    order(&mut env, 2, OrderSide::Bid, 9_000, 100, false).unwrap();
+    fire(&mut env, &keeper).unwrap();
+    let p = perp(&env);
+    assert_eq!(p.traders[0].position, 0);
+    assert_eq!((p.traders[0].tp_bps, p.traders[0].sl_bps), (0, 0));
+    // +$10 on 1,000 bps × 100 contracts, minus $0.08 + $0.09 taker fees.
+    assert_eq!(p.traders[0].collateral, 100 * USD as i64 + 10 * USD as i64 - 170_000);
+    assert_solvent(&env);
+}

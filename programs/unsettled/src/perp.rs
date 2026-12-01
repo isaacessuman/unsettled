@@ -180,6 +180,11 @@ impl Perp {
             t.collateral = to_i64(t.collateral as i128 + t.quote as i128)?;
             t.quote = 0;
         }
+        if new == 0 || (old != 0 && (new > 0) != (old > 0)) {
+            // Triggers belong to the position they were set on.
+            t.tp_bps = 0;
+            t.sl_bps = 0;
+        }
         let oi = self.open_interest as i128 + new.max(0) - old.max(0);
         self.open_interest = u64::try_from(oi).map_err(|_| error!(ErrorCode::MathOverflow))?;
         Ok(())
@@ -329,6 +334,48 @@ impl Perp {
         Ok(out)
     }
 
+    /// Sets take-profit / stop-loss levels (FEAR30 EMA, bps; 0 = off) for the open position.
+    pub fn set_triggers(&mut self, slot: u16, tp_bps: u32, sl_bps: u32, risk: &RiskCtx) -> Result<()> {
+        self.trader(slot)?;
+        let t = &mut self.traders[slot as usize];
+        require!(t.position != 0, ErrorCode::NoPosition);
+        let long = t.position > 0;
+        let (tp, sl, ix) = (tp_bps as i128, sl_bps as i128, risk.index_bps);
+        require!(tp_bps == 0 || (if long { tp > ix } else { tp < ix }), ErrorCode::InvalidTrigger);
+        require!(sl_bps == 0 || (if long { sl < ix } else { sl > ix }), ErrorCode::InvalidTrigger);
+        t.tp_bps = tp_bps;
+        t.sl_bps = sl_bps;
+        Ok(())
+    }
+
+    /// True when the EMA has reached the position's take-profit or stop-loss.
+    pub fn triggered(&self, slot: usize, index_bps: i128) -> bool {
+        let t = &self.traders[slot];
+        let (tp, sl) = (t.tp_bps as i128, t.sl_bps as i128);
+        match t.position {
+            p if p > 0 => (tp > 0 && index_bps >= tp) || (sl > 0 && index_bps <= sl),
+            p if p < 0 => (tp > 0 && index_bps <= tp) || (sl > 0 && index_bps >= sl),
+            _ => false,
+        }
+    }
+
+    /// Permissionless: closes a triggered position with an IOC against the book,
+    /// accepting up to `TRIGGER_SLIPPAGE_BPS` from the index. A partial fill
+    /// keeps the triggers for the rest.
+    pub fn execute_trigger(&mut self, slot: u16, risk: &RiskCtx) -> Result<PlaceResult> {
+        require!(!risk.stale, ErrorCode::IndexStale);
+        self.trader(slot)?;
+        let s = slot as usize;
+        let pos = self.traders[s].position as i128;
+        require!(pos != 0 && self.triggered(s, risk.index_bps), ErrorCode::NotTriggered);
+        let ix = risk.index_bps;
+        let slip = (ix * TRIGGER_SLIPPAGE_BPS / BPS).min(ix * ORDER_BAND_BPS / BPS - 1);
+        let (side, px) = if pos > 0 { (OrderSide::Ask, ix - slip) } else { (OrderSide::Bid, ix + slip) };
+        let r = self.place_order(slot, side, px as u32, pos.unsigned_abs() as u64, true, risk)?;
+        require!(r.filled > 0, ErrorCode::NoLiquidity);
+        Ok(r)
+    }
+
     pub fn cancel_order(&mut self, slot: u16, order_id: u64) -> Result<()> {
         if let Some(i) = self.bids.iter().position(|o| o.id == order_id && o.id != 0 && o.trader == slot) {
             self.remove_order(OrderSide::Bid, i);
@@ -458,10 +505,51 @@ mod tests {
             assert_eq!((t.open_bids, t.open_asks), (b, a), "open order totals for {i}");
             if t.position == 0 {
                 assert_eq!(t.quote, 0);
+                assert_eq!((t.tp_bps, t.sl_bps), (0, 0), "triggers cleared when flat");
             }
         }
         // Funding rounds in the vault's favour, so claims never exceed deposits + bad debt.
         assert!(p.claims() <= deposits + p.bad_debt as i128, "claims {} > deposits {}", p.claims(), deposits);
+    }
+
+    #[test]
+    fn take_profit_and_stop_loss() {
+        let mut p = perp(3);
+        tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 10, false, &risk(1))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 10, true, &risk(2))).unwrap();
+        // Long 10: TP must be above the index, SL below.
+        assert!(tx(&mut p, |p| p.set_triggers(0, 7_900, 0, &risk(3))).is_err());
+        assert!(tx(&mut p, |p| p.set_triggers(0, 0, 8_100, &risk(3))).is_err());
+        assert!(tx(&mut p, |p| p.set_triggers(2, 8_500, 0, &risk(3))).is_err(), "no position");
+        tx(&mut p, |p| p.set_triggers(0, 8_500, 7_500, &risk(3))).unwrap();
+        assert!(!p.triggered(0, I));
+        assert!(tx(&mut p, |p| p.execute_trigger(0, &risk(4))).is_err(), "not reached");
+
+        // Index falls to the stop: anyone can close it against resting bids.
+        let low = RiskCtx { index_bps: 7_400, ..risk(5) };
+        tx(&mut p, |p| p.place_order(2, OrderSide::Bid, 7_300, 4, false, &low)).unwrap();
+        tx(&mut p, |p| p.place_order(2, OrderSide::Bid, 6_000, 50, false, &low)).unwrap();
+        let r = tx(&mut p, |p| p.execute_trigger(0, &low)).unwrap();
+        assert_eq!(r.filled, 4, "only liquidity within 5% of the index");
+        assert_eq!(p.traders[0].position, 6);
+        assert_eq!((p.traders[0].tp_bps, p.traders[0].sl_bps), (8_500, 7_500), "partial fill keeps triggers");
+        tx(&mut p, |p| p.place_order(2, OrderSide::Bid, 7_200, 10, false, &low)).unwrap();
+        tx(&mut p, |p| p.execute_trigger(0, &low)).unwrap();
+        assert_eq!(p.traders[0].position, 0);
+        assert_eq!((p.traders[0].tp_bps, p.traders[0].sl_bps), (0, 0), "cleared when flat");
+        assert!(tx(&mut p, |p| p.execute_trigger(0, &low)).is_err());
+    }
+
+    #[test]
+    fn triggers_clear_when_position_flips() {
+        let mut p = perp(2);
+        tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 30, false, &risk(1))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 10, true, &risk(2))).unwrap();
+        tx(&mut p, |p| p.set_triggers(0, 9_000, 7_000, &risk(3))).unwrap();
+        tx(&mut p, |p| p.place_order(1, OrderSide::Bid, 8_000, 30, false, &risk(4))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Ask, 8_000, 25, true, &risk(5))).unwrap();
+        assert_eq!(p.traders[0].position, -15);
+        assert_eq!((p.traders[0].tp_bps, p.traders[0].sl_bps), (0, 0));
     }
 
     #[test]
@@ -638,7 +726,7 @@ mod tests {
             let mut deposits: i128 = 100_000_000 * n as i128;
             let mut index: i128 = 8_000;
             let mut now = 1i64;
-            let (mut fills, mut liqs, mut rejects) = (0u64, 0u64, 0u64);
+            let (mut fills, mut liqs, mut rejects, mut trig) = (0u64, 0u64, 0u64, 0u64);
             for _ in 0..1_500 {
                 let r = RiskCtx { index_bps: index, stale: false, depth_micro: 1_000_000_000_000, now };
                 match rng.range(0, 99) {
@@ -653,7 +741,18 @@ mod tests {
                             Err(_) => rejects += 1,
                         }
                     }
-                    60..=69 => {
+                    65..=69 => {
+                        // Set random TP/SL levels, then fire every trigger the index has reached.
+                        let t = rng.range(0, n as i128 - 1) as u16;
+                        let (tp, sl) = (rng.range(0, 30_000) as u32, rng.range(0, 30_000) as u32);
+                        let _ = tx(&mut p, |p| p.set_triggers(t, tp, sl, &r));
+                        for i in 0..n as u16 {
+                            if p.triggered(i as usize, index) && tx(&mut p, |p| p.execute_trigger(i, &r)).is_ok() {
+                                trig += 1;
+                            }
+                        }
+                    }
+                    60..=64 => {
                         let t = rng.range(0, n as i128 - 1) as u16;
                         let ids: Vec<u64> = p.bids.iter().chain(p.asks.iter()).filter(|o| o.id != 0 && o.trader == t).map(|o| o.id).collect();
                         if let Some(&id) = ids.first() {
@@ -689,7 +788,7 @@ mod tests {
             assert!(fills > 0 && rejects > 0, "seed {seed}: fuzz exercised nothing");
             total_liqs += liqs;
             if seed == 1 {
-                println!("seed 1: {fills} contracts filled, {liqs} liquidations, {rejects} rejected, OI {}, insurance {}, bad debt {}, dust {dust}", p.open_interest, p.insurance, p.bad_debt);
+                println!("seed 1: {fills} contracts filled, {liqs} liquidations, {trig} triggers fired, {rejects} rejected, OI {}, insurance {}, bad debt {}, dust {dust}", p.open_interest, p.insurance, p.bad_debt);
             }
         }
         println!("liquidations across 20 seeds: {total_liqs}");

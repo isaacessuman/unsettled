@@ -1,0 +1,287 @@
+"use client";
+import { useEffect, useState } from "react";
+import { useConnection } from "@solana/wallet-adapter-react";
+import { useMarket } from "@/lib/store";
+import {
+  CONFIG_PDA,
+  INDEX_PDA,
+  IS_LOCAL,
+  PERP_PDA,
+  PM_AMM_ID,
+  PROGRAM_ID,
+  PYTH_SOL_USD,
+  USDC_MINT,
+  VAULT_PDA,
+  explorerAccount,
+  explorerTx,
+} from "@/lib/config";
+import { pendingFunding, shortKey } from "@/lib/math";
+import { Card, Usd } from "./ui";
+
+type Activity = { sig: string; time: number; ix: string; ok: boolean };
+
+/** Instruction name → plain words. Anything missing falls back to the raw name. */
+const IX_LABEL: Record<string, string> = {
+  UpdateIndex: "FEAR30 recomputed",
+  PlaceOrder: "Order placed",
+  CancelOrder: "Order cancelled",
+  Deposit: "Deposit",
+  Withdraw: "Withdraw",
+  CrankFunding: "Funding settled",
+  Liquidate: "Liquidation",
+  SetTriggers: "TP / SL set",
+  ExecuteTrigger: "TP / SL fired",
+  CreateLadder: "Ladder opened",
+  CreateLadderMarket: "Strike market opened",
+  ResolveLadderMarket: "Resolved from Pyth",
+  RegisterTrader: "Account opened",
+  InitPerp: "Market created",
+  SetRiskParams: "Risk limits changed",
+  InitializeConfig: "Program set up",
+};
+
+function useActivity() {
+  const { connection } = useConnection();
+  const [rows, setRows] = useState<Activity[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      try {
+        const sigs = await connection.getSignaturesForAddress(PROGRAM_ID, { limit: 40 });
+        const txs = await connection.getTransactions(
+          sigs.map((s) => s.signature),
+          { maxSupportedTransactionVersion: 0, commitment: "confirmed" },
+        );
+        const out: Activity[] = [];
+        txs.forEach((tx, i) => {
+          const logs = tx?.meta?.logMessages ?? [];
+          const names = logs
+            .map((l) => /^Program log: Instruction: (\w+)/.exec(l)?.[1])
+            .filter((x): x is string => !!x && x !== "Transfer" && x !== "TransferChecked");
+          const uniq = [...new Set(names)];
+          out.push({
+            sig: sigs[i].signature,
+            time: sigs[i].blockTime ?? 0,
+            ix: uniq.map((n) => IX_LABEL[n] ?? n).join(" + ") || "Program call",
+            ok: !sigs[i].err,
+          });
+        });
+        if (live) setRows(out);
+      } catch {
+        if (live) setRows((r) => r ?? []);
+      }
+    };
+    load();
+    const t = setInterval(load, 20_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [connection]);
+  return rows;
+}
+
+function useVaultBalance() {
+  const { connection } = useConnection();
+  const [bal, setBal] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      connection
+        .getTokenAccountBalance(VAULT_PDA)
+        .then((r) => live && setBal(Number(r.value.amount)))
+        .catch(() => {});
+    load();
+    const t = setInterval(load, 10_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [connection]);
+  return bal;
+}
+
+const ago = (now: number, t: number) => {
+  const s = Math.max(0, now - t);
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86_400)}d ago`;
+};
+
+const TESTS = [
+  { n: "18", t: "Unit tests", b: "Matching, margin, funding, liquidation, triggers and the FEAR30 maths, in programs/unsettled/src." },
+  { n: "20 × 1,500", t: "Random-trading fuzz", b: "20 seeds of 1,500 random orders, cancels, price moves, liquidations and TP/SL. After every step: vault covers every claim, open interest matches positions." },
+  { n: "9", t: "Ladder tests on a VM", b: "Create, price, resolve with a real Pyth account, reject early or stale prices. Runs the real pm-AMM program." },
+  { n: "4", t: "Perp tests on a VM", b: "Deposit → trade → funding → liquidation → withdraw end to end, plus a stranger firing your take-profit." },
+];
+
+const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[] = [
+  { what: "Unsettled program (index, order book, margin, funding, liquidations, TP/SL)", status: "real", note: "One Anchor program, ~370 KB. Every number on this site is read from its accounts." },
+  { what: "PREDICT pm-AMM markets the index reads", status: "real", note: "The real mainnet program, cloned onto the fork. It is not audited, which is why open interest is capped by its liquidity." },
+  { what: "Pyth SOL/USD price account", status: "real", note: "The real mainnet account and decoder. On the fork our keeper writes fresh prices into it so time can move." },
+  { what: "USDC", status: "real", note: "The real mainnet mint. On the fork, test USDC is minted by a cheat-code, so it's worth nothing." },
+  { what: "Liquidity and other traders", status: "fork", note: "A demo market-maker and the keeper quote both sides so the book isn't empty. On mainnet these are real people." },
+  { what: "SOL price moves", status: "fork", note: "Simulated on the fork so you can see FEAR30 react. On mainnet it's the live Pyth feed." },
+  { what: "Volmex SVIV comparison", status: "real", note: "Live from Volmex's public API. Our FEAR30 on the fork is built from demo ladders, so the gap is meaningful only on mainnet." },
+  { what: "Audit", status: "not-yet", note: "Not audited. Fuzzed and tested, but don't put money in it you can't lose." },
+  { what: "Gasless trading", status: "real", note: "Our server pays the network fee for Unsettled-only transactions; you still sign every one. On whenever a fee-payer key is configured." },
+  { what: "Email login", status: "not-yet", note: "Needs an embedded-wallet provider account. Wallet login works today." },
+];
+
+const BADGE = {
+  real: "bg-signal/15 text-signal",
+  fork: "bg-bone/10 text-bone",
+  "not-yet": "bg-alert/15 text-alert",
+} as const;
+const BADGE_TEXT = { real: "Real", fork: IS_LOCAL ? "Fork only" : "Demo", "not-yet": "Not yet" } as const;
+
+export function ProofView() {
+  const { snap } = useMarket();
+  const perp = snap?.perp;
+  const vault = useVaultBalance();
+  const activity = useActivity();
+  const now = snap?.now ?? 0;
+
+  const owed = perp
+    ? perp.traders.reduce((s, t) => s + t.collateral + t.quote - pendingFunding(perp, t), 0) + perp.insurance + perp.protocolFees
+    : null;
+  const surplus = vault !== null && owed !== null ? vault - owed : null;
+  const solvent = surplus !== null && surplus >= 0;
+  const longs = perp ? perp.traders.reduce((s, t) => s + Math.max(0, t.position), 0) : null;
+  const shorts = perp ? perp.traders.reduce((s, t) => s + Math.max(0, -t.position), 0) : null;
+
+  const accounts = [
+    { k: "Program", v: PROGRAM_ID.toBase58(), b: "The code. Everything below is owned by it." },
+    { k: "FEAR30 index", v: INDEX_PDA.toBase58(), b: "Latest FEAR30, its smoothed value, and which ladders fed it." },
+    { k: "Perp market", v: PERP_PDA.toBase58(), b: "Order book, every trader's position and margin." },
+    { k: "USDC vault", v: VAULT_PDA.toBase58(), b: "Holds all collateral. Only the program can move it." },
+    { k: "Config", v: CONFIG_PDA.toBase58(), b: "Risk limits and the admin key." },
+    { k: "Pyth SOL/USD", v: PYTH_SOL_USD.toBase58(), b: "Settles every ladder." },
+    { k: "PREDICT pm-AMM", v: PM_AMM_ID.toBase58(), b: "The prediction markets FEAR30 is read from." },
+    { k: "USDC mint", v: USDC_MINT.toBase58(), b: "Circle's USDC." },
+  ];
+
+  return (
+    <div className="mx-auto max-w-[1400px] px-4 py-10 sm:px-6">
+      <div className="max-w-2xl">
+        <p className="text-xs uppercase tracking-[0.12em] text-signal">Proof</p>
+        <h1 className="mt-2 text-4xl font-semibold tracking-tight">Don&apos;t trust us. Check.</h1>
+        <p className="mt-3 leading-relaxed text-muted">
+          Every balance, price and trade here is read straight from Solana. This page shows where to look, checks the vault adds up right now, and says plainly what is real and what is still a demo.
+        </p>
+      </div>
+
+      <div className="mt-8 grid gap-4 lg:grid-cols-[1.1fr_1fr]">
+        <Card title="Can the vault pay everyone?" right={<span className="text-[11px] text-faint">checked live, every 10s</span>}>
+          <div className="p-5">
+            <div className="flex items-center gap-3">
+              <span className={`grid size-10 place-items-center rounded-full text-lg ${surplus === null ? "bg-raise text-muted" : solvent ? "bg-signal/15 text-signal" : "bg-alert/15 text-alert"}`}>
+                {surplus === null ? "…" : solvent ? "✓" : "!"}
+              </span>
+              <div>
+                <div className="text-lg font-medium">
+                  {surplus === null ? "Checking…" : solvent ? "Yes. Every dollar owed is in the vault." : "Short. The vault holds less than it owes."}
+                </div>
+                <div className="text-sm text-muted">Vault USDC ≥ all collateral, realised P&amp;L, funding owed, insurance and fees.</div>
+              </div>
+            </div>
+            <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
+              <Item k="In the vault"><Usd micro={vault} /></Item>
+              <Item k="Owed to traders + fund"><Usd micro={owed} /></Item>
+              <Item k="Surplus"><Usd micro={surplus} className={surplus !== null && surplus < 0 ? "text-alert" : "text-signal"} /></Item>
+              <Item k="Insurance fund"><Usd micro={perp?.insurance} /></Item>
+              <Item k="Bad debt ever"><Usd micro={perp?.badDebt} className={perp && perp.badDebt > 0 ? "text-alert" : ""} /></Item>
+              <Item k="Longs = shorts">
+                <span className="num">{longs === null ? "—" : `${longs.toLocaleString()} = ${shorts?.toLocaleString()}`}</span>
+              </Item>
+            </dl>
+            <p className="mt-4 text-xs leading-relaxed text-faint">
+              Open P&amp;L nets to zero (every long has a short), so it&apos;s left out. The program enforces the same check in its tests after every step of 30,000 random trades.
+            </p>
+          </div>
+        </Card>
+
+        <Card title="Tested">
+          <ul className="divide-y divide-graphite">
+            {TESTS.map((t) => (
+              <li key={t.t} className="flex gap-4 px-5 py-3">
+                <span className="num w-24 shrink-0 text-lg text-bone">{t.n}</span>
+                <div>
+                  <div className="text-sm font-medium">{t.t}</div>
+                  <div className="text-xs leading-relaxed text-muted">{t.b}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+
+      <Card className="mt-4" title="What's real, what isn't">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-sm">
+            <tbody className="divide-y divide-graphite">
+              {REAL.map((r) => (
+                <tr key={r.what}>
+                  <td className="w-[34%] px-5 py-3 align-top font-medium">{r.what}</td>
+                  <td className="w-24 py-3 align-top">
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${BADGE[r.status]}`}>{BADGE_TEXT[r.status]}</span>
+                  </td>
+                  <td className="px-5 py-3 align-top text-muted">{r.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <Card title="Accounts" right={<span className="text-[11px] text-faint">{IS_LOCAL ? "on the local mainnet fork" : "on mainnet"}</span>}>
+          <ul className="divide-y divide-graphite">
+            {accounts.map((a) => (
+              <li key={a.k} className="flex items-start justify-between gap-4 px-5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-sm">{a.k}</div>
+                  <div className="text-xs text-muted">{a.b}</div>
+                </div>
+                <a href={explorerAccount(a.v)} target="_blank" rel="noreferrer" className="num shrink-0 text-xs text-signal hover:underline" title={a.v}>
+                  {shortKey(a.v)} ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        </Card>
+
+        <Card title="Latest program activity" right={<span className="text-[11px] text-faint">last 40 transactions</span>}>
+          <ul className="max-h-[420px] divide-y divide-graphite overflow-y-auto">
+            {activity === null && <li className="px-5 py-3 text-sm text-muted">Loading…</li>}
+            {activity?.length === 0 && <li className="px-5 py-3 text-sm text-muted">No transactions found.</li>}
+            {activity?.map((a) => (
+              <li key={a.sig} className="flex items-center justify-between gap-3 px-5 py-2">
+                <div className="min-w-0">
+                  <div className={`truncate text-sm ${a.ok ? "" : "text-alert"}`}>
+                    {a.ix}
+                    {!a.ok && " · failed"}
+                  </div>
+                  <div className="text-[11px] text-faint">{a.time && now ? ago(now, a.time) : ""}</div>
+                </div>
+                <a href={explorerTx(a.sig)} target="_blank" rel="noreferrer" className="num shrink-0 text-xs text-signal hover:underline">
+                  {a.sig.slice(0, 8)}… ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function Item({ k, children }: { k: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt className="text-[11px] uppercase tracking-[0.08em] text-faint">{k}</dt>
+      <dd className="mt-0.5 text-[15px] text-bone">{children}</dd>
+    </div>
+  );
+}

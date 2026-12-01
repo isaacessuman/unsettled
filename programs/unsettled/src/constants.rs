@@ -68,6 +68,8 @@ pub const FUNDING_SCALE: i128 = 1_000_000;
 pub const FUNDING_PERIOD_SECS: i128 = 86_400;
 /// Longest funding step credited in one go (protects against long idle gaps).
 pub const MAX_FUNDING_STEP_SECS: i64 = 3_600;
+/// A triggered TP/SL closes with an IOC that accepts up to this much from the index.
+pub const TRIGGER_SLIPPAGE_BPS: i128 = 500;
 /// Mark used for funding is clamped to the index EMA ± 20%.
 pub const MARK_BAND_BPS: i128 = 2_000;
 /// Orders must be within ± 50% of the index EMA (fat-finger guard).

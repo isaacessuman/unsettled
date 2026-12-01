@@ -448,6 +448,64 @@ export type Unsettled = {
       ]
     },
     {
+      "name": "executeTrigger",
+      "docs": [
+        "Permissionless: closes a position whose take-profit or stop-loss has been reached."
+      ],
+      "discriminator": [
+        158,
+        99,
+        201,
+        137,
+        192,
+        20,
+        236,
+        136
+      ],
+      "accounts": [
+        {
+          "name": "perp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "index",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  110,
+                  100,
+                  101,
+                  120
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "slot",
+          "type": "u16"
+        }
+      ]
+    },
+    {
       "name": "initPerp",
       "discriminator": [
         143,
@@ -961,6 +1019,76 @@ export type Unsettled = {
       ]
     },
     {
+      "name": "setTriggers",
+      "docs": [
+        "Take-profit / stop-loss on the FEAR30 EMA for the caller's position (0 = off)."
+      ],
+      "discriminator": [
+        28,
+        175,
+        115,
+        134,
+        112,
+        29,
+        71,
+        250
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true
+        },
+        {
+          "name": "perp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "index",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  105,
+                  110,
+                  100,
+                  101,
+                  120
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "slot",
+          "type": "u16"
+        },
+        {
+          "name": "tpBps",
+          "type": "u32"
+        },
+        {
+          "name": "slBps",
+          "type": "u32"
+        }
+      ]
+    },
+    {
       "name": "updateIndex",
       "discriminator": [
         102,
@@ -1339,6 +1467,26 @@ export type Unsettled = {
       "code": 6033,
       "name": "invalidRiskParams",
       "msg": "Invalid risk parameters"
+    },
+    {
+      "code": 6034,
+      "name": "noPosition",
+      "msg": "No open position"
+    },
+    {
+      "code": 6035,
+      "name": "invalidTrigger",
+      "msg": "Take-profit must be past the index in your favour, stop-loss against it"
+    },
+    {
+      "code": 6036,
+      "name": "notTriggered",
+      "msg": "Neither take-profit nor stop-loss has been reached"
+    },
+    {
+      "code": 6037,
+      "name": "noLiquidity",
+      "msg": "Nothing on the book within the trigger slippage"
     }
   ],
   "types": [
@@ -1867,6 +2015,20 @@ export type Unsettled = {
           {
             "name": "openAsks",
             "type": "u64"
+          },
+          {
+            "name": "tpBps",
+            "docs": [
+              "Take-profit level on the FEAR30 EMA (bps); 0 = off. Cleared when the position closes or flips."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "slBps",
+            "docs": [
+              "Stop-loss level on the FEAR30 EMA (bps); 0 = off."
+            ],
+            "type": "u32"
           }
         ]
       }

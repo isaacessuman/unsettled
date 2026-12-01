@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useMarket } from "@/lib/store";
 import { useActions } from "@/lib/actions";
 import { explorerTx } from "@/lib/config";
-import { entryBps, equity, freeCollateral, initialMargin, liquidationBps, maintenanceMargin, markBps, notional, pendingFunding } from "@/lib/math";
+import { entryBps, equity, freeCollateral, fundingPerDay, initialMargin, liquidationBps, maintenanceMargin, markBps, notional, pendingFunding } from "@/lib/math";
+import { Tooltip } from "./Tooltip";
 import { Usd } from "./ui";
 import { useWalletModal } from "./WalletModal";
 
@@ -12,7 +13,8 @@ type Tab = "positions" | "orders" | "fills" | "balances";
 /** Bottom panel: positions, open orders, your fills and balances. */
 export function AccountPanel() {
   const { snap, slot, fills, usdc, sol } = useMarket();
-  const { closePosition, cancel, placeOrder, connected } = useActions();
+  const { closePosition, cancel, placeOrder, setTriggers, connected } = useActions();
+  const [editTpsl, setEditTpsl] = useState(false);
   const { open } = useWalletModal();
   const [tab, setTab] = useState<Tab>("positions");
   const [busy, setBusy] = useState<string | null>(null);
@@ -84,8 +86,9 @@ export function AccountPanel() {
       const roe = t.collateral > 0 ? (upnl / t.collateral) * 100 : 0;
       const half = Math.max(1, Math.floor(Math.abs(t.position) / 2));
       const long = t.position > 0;
+      const fundNextHour = -(t.position * fundingPerDay(perp, ix)) / 24;
       body = (
-        <Table head={["Market", "Size", "Value", "Break-even", "Mark", "Liq. price", "Margin", "Unrealised P&L", "Funding", ""]}>
+        <Table head={["Market", "Size", "Value", "Break-even", "Mark", "Liq. price", "Margin", "Unrealised P&L", "Funding", "TP / SL", ""]}>
           <tr className="border-t border-graphite/60">
             <Td>
               <span className="flex items-center gap-2">
@@ -109,7 +112,22 @@ export function AccountPanel() {
               <Usd micro={upnl} signed />
               <span className="block text-[10.5px]">({roe >= 0 ? "+" : ""}{roe.toFixed(2)}%)</span>
             </Td>
-            <Td num className={fund >= 0 ? "text-muted" : "text-alert"}><Usd micro={fund} signed /></Td>
+            <Td num className={fund >= 0 ? "text-muted" : "text-alert"}>
+              <Usd micro={fund} signed />
+              <span className="block text-[10.5px] text-faint" title="Funding is paid continuously from the gap between mark and index. Estimate for the next hour at the current rate.">
+                next 1h <Usd micro={fundNextHour} signed />
+              </span>
+            </Td>
+            <Td num>
+              <button onClick={() => setEditTpsl((v) => !v)} className="group inline-flex flex-col items-end" aria-label="Edit take-profit and stop-loss">
+                <span>
+                  <span className={t.tpBps ? "text-signal" : "text-faint"}>{t.tpBps ? (t.tpBps / 100).toFixed(2) : "—"}</span>
+                  <span className="text-faint"> / </span>
+                  <span className={t.slBps ? "text-alert" : "text-faint"}>{t.slBps ? (t.slBps / 100).toFixed(2) : "—"}</span>
+                </span>
+                <span className="text-[10.5px] text-faint group-hover:text-bone">{editTpsl ? "close" : "edit"}</span>
+              </button>
+            </Td>
             <Td>
               <span className="flex justify-end gap-1.5">
                 <SmallBtn disabled={!!busy} onClick={() => run("half", () => closeHalf(half))}>Close 50%</SmallBtn>
@@ -119,6 +137,27 @@ export function AccountPanel() {
               </span>
             </Td>
           </tr>
+          {editTpsl && (
+            <tr>
+              <td colSpan={11} className="border-t border-graphite/60 bg-ink/40 px-3 py-3">
+                <TpslEditor
+                  long={long}
+                  indexBps={ix}
+                  entryBps={entry}
+                  position={t.position}
+                  tp={t.tpBps}
+                  sl={t.slBps}
+                  busy={busy === "tpsl"}
+                  onSave={(tp, sl) =>
+                    run("tpsl", async () => {
+                      await setTriggers(tp, sl);
+                      setEditTpsl(false);
+                    })
+                  }
+                />
+              </td>
+            </tr>
+          )}
         </Table>
       );
     }
@@ -244,4 +283,51 @@ function SmallBtn({ children, onClick, disabled, strong }: { children: React.Rea
 
 function Empty({ children }: { children: React.ReactNode }) {
   return <p className="px-4 py-8 text-center text-[12.5px] text-faint">{children}</p>;
+}
+
+/** Inline editor for take-profit / stop-loss on the smoothed FEAR30. */
+function TpslEditor({ long, indexBps, entryBps, position, tp, sl, busy, onSave }: { long: boolean; indexBps: number; entryBps: number; position: number; tp: number; sl: number; busy: boolean; onSave: (tp: number, sl: number) => void }) {
+  const [tpStr, setTp] = useState(tp ? (tp / 100).toFixed(2) : "");
+  const [slStr, setSl] = useState(sl ? (sl / 100).toFixed(2) : "");
+  const tpB = Math.round(+tpStr * 100) || 0;
+  const slB = Math.round(+slStr * 100) || 0;
+  const tpBad = tpB > 0 && (long ? tpB <= indexBps : tpB >= indexBps);
+  const slBad = slB > 0 && (long ? slB >= indexBps : slB <= indexBps);
+  const pnl = (bps: number) => ((bps - entryBps) * position * 100) / 1e6;
+  const field = (label: string, v: string, set: (v: string) => void, bad: boolean, bps: number, tone: string, needAbove: boolean) => (
+    <label className="flex items-center gap-2">
+      <span className={`w-20 text-[11.5px] ${tone}`}>{label}</span>
+      <input
+        suppressHydrationWarning
+        inputMode="decimal"
+        value={v}
+        placeholder="off"
+        onChange={(e) => set(e.target.value.replace(/[^0-9.]/g, ""))}
+        className={`num w-24 rounded-md border bg-ink px-2 py-1 text-right text-[12.5px] text-bone outline-none focus:border-bone/40 ${bad ? "border-alert/60" : "border-graphite"}`}
+      />
+      <span className={`num w-28 text-[11px] ${bad ? "text-alert" : "text-faint"}`}>
+        {bad ? `Must be ${needAbove ? "above" : "below"} ${(indexBps / 100).toFixed(2)}` : bps ? `${pnl(bps) >= 0 ? "+" : "−"}$${Math.abs(pnl(bps)).toFixed(2)} at level` : ""}
+      </span>
+    </label>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <span className="flex items-center gap-1 text-[11.5px] text-muted">
+        Close the whole position when the smoothed FEAR30 reaches
+        <Tooltip text="Stored on-chain in your trader slot. Anyone can execute it once the level is reached; our keeper checks every time it cranks. It fills against the book within 5% of the index." />
+      </span>
+      {field("Take profit", tpStr, setTp, tpBad, tpB, "text-signal", long)}
+      {field("Stop loss", slStr, setSl, slBad, slB, "text-alert", !long)}
+      <span className="ml-auto flex gap-1.5">
+        {tp || sl ? (
+          <SmallBtn disabled={busy} onClick={() => onSave(0, 0)}>
+            Remove
+          </SmallBtn>
+        ) : null}
+        <SmallBtn strong disabled={busy || tpBad || slBad || (!tpB && !slB) || (tpB === tp && slB === sl)} onClick={() => onSave(tpB, slB)}>
+          {busy ? "Saving…" : "Save"}
+        </SmallBtn>
+      </span>
+    </div>
+  );
 }

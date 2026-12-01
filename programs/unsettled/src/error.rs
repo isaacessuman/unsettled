@@ -70,4 +70,12 @@ pub enum ErrorCode {
     MathOverflow,
     #[msg("Invalid risk parameters")]
     InvalidRiskParams,
+    #[msg("No open position")]
+    NoPosition,
+    #[msg("Take-profit must be past the index in your favour, stop-loss against it")]
+    InvalidTrigger,
+    #[msg("Neither take-profit nor stop-loss has been reached")]
+    NotTriggered,
+    #[msg("Nothing on the book within the trigger slippage")]
+    NoLiquidity,
 }

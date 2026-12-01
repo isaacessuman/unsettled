@@ -82,4 +82,14 @@ pub mod unsettled {
     pub fn crank_funding(ctx: Context<CrankFunding>) -> Result<()> {
         instructions::perp_ix::handle_crank_funding(ctx)
     }
+
+    /// Take-profit / stop-loss on the FEAR30 EMA for the caller's position (0 = off).
+    pub fn set_triggers(ctx: Context<Trade>, slot: u16, tp_bps: u32, sl_bps: u32) -> Result<()> {
+        instructions::perp_ix::handle_set_triggers(ctx, slot, tp_bps, sl_bps)
+    }
+
+    /// Permissionless: closes a position whose take-profit or stop-loss has been reached.
+    pub fn execute_trigger(ctx: Context<CrankFunding>, slot: u16) -> Result<()> {
+        instructions::perp_ix::handle_execute_trigger(ctx, slot)
+    }
 }

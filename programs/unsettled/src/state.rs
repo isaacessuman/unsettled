@@ -85,6 +85,10 @@ pub struct Trader {
     pub funding_snapshot: i64,
     pub open_bids: u64,
     pub open_asks: u64,
+    /// Take-profit level on the FEAR30 EMA (bps); 0 = off. Cleared when the position closes or flips.
+    pub tp_bps: u32,
+    /// Stop-loss level on the FEAR30 EMA (bps); 0 = off.
+    pub sl_bps: u32,
 }
 
 #[zero_copy]

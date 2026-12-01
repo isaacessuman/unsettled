@@ -125,7 +125,7 @@ pub fn handle_register_trader(ctx: Context<RegisterTrader>) -> Result<u16> {
     require!(!p.traders.iter().any(|t| t.owner == owner), ErrorCode::AccountMismatch);
     let slot = p.traders.iter().position(|t| t.owner == Pubkey::default()).ok_or(ErrorCode::BookFullOfTraders)?;
     let cum = p.cum_funding;
-    p.traders[slot] = Trader { owner, collateral: 0, position: 0, quote: 0, funding_snapshot: cum, open_bids: 0, open_asks: 0 };
+    p.traders[slot] = Trader { owner, collateral: 0, position: 0, quote: 0, funding_snapshot: cum, open_bids: 0, open_asks: 0, tp_bps: 0, sl_bps: 0 };
     p.trader_count += 1;
     msg!("trader slot {}", slot);
     Ok(slot as u16)
@@ -251,5 +251,27 @@ pub fn handle_crank_funding(ctx: Context<CrankFunding>) -> Result<()> {
     let risk = risk_ctx(&ctx.accounts.index)?;
     let mut p = ctx.accounts.perp.load_mut()?;
     p.accrue_funding(&risk);
+    Ok(())
+}
+
+// ------------------------------------------------------------- triggers ----
+
+/// Owner sets take-profit / stop-loss levels on the FEAR30 EMA (0 = off).
+pub fn handle_set_triggers(ctx: Context<Trade>, slot: u16, tp_bps: u32, sl_bps: u32) -> Result<()> {
+    let risk = risk_ctx(&ctx.accounts.index)?;
+    let mut p = ctx.accounts.perp.load_mut()?;
+    owned_slot(&p, slot, &ctx.accounts.owner.key())?;
+    p.set_triggers(slot, tp_bps, sl_bps, &risk)?;
+    msg!("triggers slot {} tp {} sl {}", slot, tp_bps, sl_bps);
+    Ok(())
+}
+
+/// Permissionless: closes a position whose TP or SL the EMA has reached.
+pub fn handle_execute_trigger(ctx: Context<CrankFunding>, slot: u16) -> Result<()> {
+    let risk = risk_ctx(&ctx.accounts.index)?;
+    let mut p = ctx.accounts.perp.load_mut()?;
+    let side = if p.trader(slot)?.position > 0 { "sell" } else { "buy" };
+    let r = p.execute_trigger(slot, &risk)?;
+    msg!("trigger slot {} {} filled {} fee {}", slot, side, r.filled, r.fee);
     Ok(())
 }

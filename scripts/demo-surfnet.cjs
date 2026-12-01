@@ -9,6 +9,11 @@
 //   KEYPAIR=/path/to/localnet-only.json node demo-surfnet.cjs          # seed + keep
 //   KEYPAIR=... node demo-surfnet.cjs --seed-only
 //   KEYPAIR=... node demo-surfnet.cjs --keep-only
+//   KEYPAIR=... node demo-surfnet.cjs --roll 6     # "The Roll": a ladder that expires in 6 min
+//
+// The keeper also fires take-profit / stop-loss triggers, liquidates accounts
+// below maintenance margin, and settles expired ladders from Pyth if nobody
+// has pressed "Resolve" within a minute of expiry.
 //
 // Localnet only: uses Surfpool cheatcodes and a throwaway keypair.
 const fs = require("fs");
@@ -38,10 +43,17 @@ const pct = (bps) => `${(bps / 100).toFixed(2)}%`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function rpc(method, params) {
-  const r = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-  const j = await r.json();
-  if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`);
-  return j.result;
+  // Surfpool fetches missing accounts from mainnet; public RPCs rate-limit, so back off on 429.
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    const j = await r.json();
+    if (!j.error) return j.result;
+    if (attempt < 6 && /429|Too Many/i.test(JSON.stringify(j.error))) {
+      await new Promise((res) => setTimeout(res, 2_000 * 2 ** attempt));
+      continue;
+    }
+    throw new Error(`${method}: ${JSON.stringify(j.error)}`);
+  }
 }
 
 function cdf(z) {
@@ -115,6 +127,54 @@ async function main() {
     return program.account.fearIndex.fetch(index);
   };
 
+  /** Creates a ladder of "SOL below spot x f at expiry" markets priced at `sigma`, with `lp` USDC each. */
+  const makeLadder = async (expiry, sigma, fractions, lp, label) => {
+    const t0 = await now();
+    const tau = (expiry - t0) / YEAR;
+    const strikes = fractions.map((f) => Math.round((spotMicro * f) / 10_000) * 10_000);
+    const cfg = await program.account.config.fetch(config);
+    const ladder = pda([Buffer.from("ladder"), u32(cfg.ladderCount)]);
+    await program.methods.createLadder(new anchor.BN(expiry), strikes.map((k) => new anchor.BN(k)))
+      .accountsPartial({ admin: kp.publicKey, config, ladder, systemProgram: SystemProgram.programId }).rpc();
+    for (let i = 0; i < strikes.length; i++) {
+      const marketId = Math.floor(Math.random() * 2 ** 48);
+      const market = pda([Buffer.from("market"), u64(marketId)], PM_AMM);
+      const yesMint = pda([Buffer.from("yes_mint"), market.toBuffer()], PM_AMM);
+      const noMint = pda([Buffer.from("no_mint"), market.toBuffer()], PM_AMM);
+      const meta = (m) => pda([Buffer.from("metadata"), MPL.toBuffer(), m.toBuffer()], MPL);
+      const bps = Math.min(9_900, Math.max(100, Math.round(fairPrice(sigma, strikes[i], spotMicro, tau) * 10_000)));
+      await program.methods.createLadderMarket(i, new anchor.BN(marketId), bps)
+        .accountsPartial({
+          admin: kp.publicKey, config, ladder, wallet, market, collateralMint: USDC, yesMint, noMint,
+          vault: pda([Buffer.from("vault"), market.toBuffer()], PM_AMM), yesMetadata: meta(yesMint), noMetadata: meta(noMint),
+          tokenMetadataProgram: MPL, rent: RENT, tokenProgram: TOKEN, pmAmmProgram: PM_AMM, systemProgram: SystemProgram.programId,
+        })
+        .preInstructions([cu]).rpc();
+      await pm.send.depositLiquidity(market, lp);
+    }
+    console.log(`ladder #${cfg.ladderCount}: ${label}, ${strikes.length} strikes, opened at ${sigma * 100}% vol, $${lp} LP each`);
+    return ladder;
+  };
+
+  /** Settles every created, unresolved strike of an expired ladder from the (forked) Pyth account. */
+  const resolveLadder = async (l) => {
+    const lad = await program.account.ladder.fetch(l);
+    for (let i = 0; i < lad.strikeCount; i++) {
+      if (!(lad.createdMask & (1 << i)) || lad.resolvedMask & (1 << i)) continue;
+      await program.methods.resolveLadderMarket(i)
+        .accountsPartial({ config, ladder: l, wallet, market: lad.markets[i], priceUpdate: PYTH_SOL_USD, pmAmmProgram: PM_AMM })
+        .rpc();
+    }
+  };
+
+  if (args.has("--roll")) {
+    const mins = Math.max(5.5, Number(process.argv[process.argv.indexOf("--roll") + 1]) || 6);
+    await writePyth();
+    const l = await makeLadder((await now()) + Math.round(mins * 60), 0.8, [0.97, 0.99, 1.01, 1.03], 200, `The Roll, ${mins} min`);
+    console.log(`The Roll: ladder ${l.toBase58()} expires in ${mins} min. Open /fear30 and press Resolve after expiry.`);
+    return;
+  }
+
   // ------------------------------------------------------------------ seed --
   if (!args.has("--keep-only")) {
     if (!(await connection.getAccountInfo(config))) {
@@ -127,30 +187,7 @@ async function main() {
     const t0 = await now();
     const seeded = (await program.account.config.fetch(config)).ladderCount > 0;
     for (const [days, sigma] of seeded ? [] : [[14, 0.72], [45, 0.84]]) {
-      const expiry = t0 + days * 86400;
-      const tau = (expiry - t0) / YEAR;
-      const strikes = [0.8, 0.85, 0.9, 0.95].map((f) => Math.round((spotMicro * f) / 10_000) * 10_000);
-      const cfg = await program.account.config.fetch(config);
-      const ladder = pda([Buffer.from("ladder"), u32(cfg.ladderCount)]);
-      await program.methods.createLadder(new anchor.BN(expiry), strikes.map((k) => new anchor.BN(k)))
-        .accountsPartial({ admin: kp.publicKey, config, ladder, systemProgram: SystemProgram.programId }).rpc();
-      for (let i = 0; i < strikes.length; i++) {
-        const marketId = Math.floor(Math.random() * 2 ** 48);
-        const market = pda([Buffer.from("market"), u64(marketId)], PM_AMM);
-        const yesMint = pda([Buffer.from("yes_mint"), market.toBuffer()], PM_AMM);
-        const noMint = pda([Buffer.from("no_mint"), market.toBuffer()], PM_AMM);
-        const meta = (m) => pda([Buffer.from("metadata"), MPL.toBuffer(), m.toBuffer()], MPL);
-        const bps = Math.max(100, Math.round(fairPrice(sigma, strikes[i], spotMicro, tau) * 10_000));
-        await program.methods.createLadderMarket(i, new anchor.BN(marketId), bps)
-          .accountsPartial({
-            admin: kp.publicKey, config, ladder, wallet, market, collateralMint: USDC, yesMint, noMint,
-            vault: pda([Buffer.from("vault"), market.toBuffer()], PM_AMM), yesMetadata: meta(yesMint), noMetadata: meta(noMint),
-            tokenMetadataProgram: MPL, rent: RENT, tokenProgram: TOKEN, pmAmmProgram: PM_AMM, systemProgram: SystemProgram.programId,
-          })
-          .preInstructions([cu]).rpc();
-        await pm.send.depositLiquidity(market, LP_PER_STRIKE);
-      }
-      console.log(`ladder #${cfg.ladderCount}: ${days}d, ${strikes.length} strikes, opened at ${sigma * 100}% vol, $${LP_PER_STRIKE} LP each`);
+      await makeLadder(t0 + days * 86400, sigma, [0.8, 0.85, 0.9, 0.95], LP_PER_STRIKE, `${days}d`);
     }
     await loadLadders();
 
@@ -206,6 +243,31 @@ async function main() {
     await provider.sendAndConfirm(new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...ixs));
   };
 
+  /** Fires TP/SL triggers and liquidates accounts below maintenance margin (index = EMA). */
+  const enforce = async (ema) => {
+    const p = await program.account.perp.fetch(perp);
+    for (let s = 0; s < p.traders.length; s++) {
+      const t = p.traders[s];
+      const pos = t.position.toNumber();
+      if (!pos || s === mm) continue;
+      const tp = t.tpBps, sl = t.slBps;
+      const hit = pos > 0 ? (tp && ema >= tp) || (sl && ema <= sl) : (tp && ema <= tp) || (sl && ema >= sl);
+      if (hit) {
+        await program.methods.executeTrigger(s).accountsPartial({ perp, index }).rpc()
+          .then(() => console.log(`fired TP/SL trigger for slot ${s}`))
+          .catch((e) => console.error(`trigger ${s}:`, e.message));
+        continue;
+      }
+      const equity = t.collateral.toNumber() + t.quote.toNumber() + pos * ema * 100;
+      const maint = Math.abs(pos) * ema * 100 * p.mmBps / 10_000;
+      if (equity < maint) {
+        await program.methods.liquidate(s, mm).accountsPartial({ owner: kp.publicKey, perp, index }).rpc()
+          .then(() => console.log(`liquidated slot ${s} (${pos} contracts)`))
+          .catch((e) => console.error(`liquidate ${s}:`, e.message));
+      }
+    }
+  };
+
   if (args.has("--seed-only")) {
     const idx = await crank();
     await quote(idx.fear30EmaBps);
@@ -216,7 +278,7 @@ async function main() {
   // ---------------------------------------------------------------- keep ---
   // Ladder pools are only re-priced by trades and nobody arbitrages them on a fork,
   // so keep SOL near where the newest ladder was struck (spot = lowest strike / 0.8).
-  const newest = await program.account.ladder.fetch(ladders.at(-1));
+  const newest = await program.account.ladder.fetch(ladders[0]); // seed ladders are struck at 0.8 × spot
   const homeSpot = Number(newest.strikes[0]) / 0.8;
   console.log(`keeper running every ${TICK}s around SOL $${(homeSpot / 1e6).toFixed(2)} (Ctrl-C to stop)`);
   for (;;) {
@@ -225,8 +287,18 @@ async function main() {
       const jolt = Math.random() < 0.06 ? (Math.random() - 0.5) * 0.03 : 0;
       const pull = 0.12 * Math.log(homeSpot / spotMicro);
       spotMicro *= Math.exp((Math.random() - 0.5) * 0.004 + jolt + pull);
+      await loadLadders();
       const idx = await crank();
       await quote(idx.fear30EmaBps);
+      await enforce(idx.fear30EmaBps);
+      for (const l of ladders) {
+        const lad = await program.account.ladder.fetch(l);
+        const t = await now();
+        const open = lad.createdMask & ~lad.resolvedMask;
+        if (open && t > lad.expiryTs.toNumber() + 60 && t < lad.expiryTs.toNumber() + 110) {
+          await resolveLadder(l).then(() => console.log(`settled ladder ${l.toBase58().slice(0, 6)} from Pyth`)).catch((e) => console.error("resolve:", e.message));
+        }
+      }
       if (Math.random() < 0.6) {
         const side = Math.random() < 0.5 ? { bid: {} } : { ask: {} };
         const px = side.bid ? Math.round(idx.fear30EmaBps * 1.05) : Math.round(idx.fear30EmaBps * 0.95);

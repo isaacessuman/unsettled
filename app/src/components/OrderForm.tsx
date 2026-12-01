@@ -22,6 +22,9 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   const [pxStr, setPxStr] = useState("");
   const [reduceOnly, setReduceOnly] = useState(false);
   const [postOnly, setPostOnly] = useState(false);
+  const [tpsl, setTpsl] = useState(false);
+  const [tpStr, setTpStr] = useState("");
+  const [slStr, setSlStr] = useState("");
   const [busy, setBusy] = useState(false);
 
   // Clicking a book level fills the limit price (adjust state during render).
@@ -88,7 +91,7 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
       avg = qty - left > 0 ? cost / (qty - left) : null;
     }
     const refPx = avg ?? limit ?? ix;
-    const base = me ?? { owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0 };
+    const base = me ?? { owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0, tpBps: 0, slBps: 0 };
     const signed = side === "buy" ? qty : -qty;
     const after = { ...base, position: base.position + signed, quote: base.quote - Math.round(signed * refPx * LOT_MICRO_PER_BP) };
     const crosses = limit !== null && (side === "buy" ? bestAsk !== undefined && limit >= bestAsk : bestBid !== undefined && limit <= bestBid);
@@ -110,13 +113,25 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   const stale = !!snap?.stale;
   const short = q ? (usdc ?? 0) < q.deposit : false;
   const postBlocked = type === "limit" && postOnly && !!q?.crosses;
-  const blocked = !q || qty <= 0 || q.limit === null || !q.inBand || busy || (stale && !reducing) || postBlocked;
+
+  // TP/SL ride along with market orders that open or add (set in the same transaction).
+  const tpslAllowed = type === "market" && !reduceOnly && !(q && q.posAfter === 0);
+  const useTpsl = tpsl && tpslAllowed;
+  const longAfter = (q?.posAfter ?? (side === "buy" ? 1 : -1)) > 0;
+  const tpBps = useTpsl ? Math.round(+tpStr * 100) || 0 : 0;
+  const slBps = useTpsl ? Math.round(+slStr * 100) || 0 : 0;
+  const tpBad = tpBps > 0 && (longAfter ? tpBps <= ix : tpBps >= ix);
+  const slBad = slBps > 0 && (longAfter ? slBps >= ix : slBps <= ix);
+  const fillRef = q?.avg ?? ix;
+  const pnlAt = (bps: number) => ((bps - fillRef) * (q?.posAfter ?? 0) * LOT_MICRO_PER_BP) / 1e6;
+
+  const blocked = !q || qty <= 0 || q.limit === null || !q.inBand || busy || (stale && !reducing) || postBlocked || tpBad || slBad;
 
   const submit = async () => {
     if (!q || q.limit === null) return;
     setBusy(true);
     try {
-      await placeOrder(side, q.limit, qty, type === "market" || stale, q.deposit);
+      await placeOrder(side, q.limit, qty, type === "market" || stale, q.deposit, undefined, useTpsl ? { tpBps, slBps } : undefined);
     } catch {
     } finally {
       setBusy(false);
@@ -239,7 +254,39 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
         <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px]">
           <Check on={reduceOnly} onChange={setReduceOnly} hint="Only shrinks your current position, never flips it.">Reduce only</Check>
           {type === "limit" && <Check on={postOnly} onChange={setPostOnly} hint="Only rests on the book as a maker. Blocked if it would fill right away.">Post only</Check>}
+          {tpslAllowed && (
+            <Check on={tpsl} onChange={setTpsl} hint="Closes the whole position when the smoothed FEAR30 reaches either level. Stored on-chain; anyone (our keeper included) can trigger it.">
+              TP/SL
+            </Check>
+          )}
         </div>
+
+        {useTpsl && (
+          <div className="grid grid-cols-2 gap-2">
+            {([
+              { k: "TP", v: tpStr, set: setTpStr, bad: tpBad, bps: tpBps, ph: ((longAfter ? ix * 1.1 : ix * 0.9) / 100).toFixed(2) },
+              { k: "SL", v: slStr, set: setSlStr, bad: slBad, bps: slBps, ph: ((longAfter ? ix * 0.9 : ix * 1.1) / 100).toFixed(2) },
+            ] as const).map((f) => (
+              <label key={f.k} className="block">
+                <span className={`flex items-center rounded-lg border bg-ink px-2.5 focus-within:border-bone/40 ${f.bad ? "border-alert/60" : "border-graphite"}`}>
+                  <span className="w-6 shrink-0 text-[11px] text-faint">{f.k}</span>
+                  <input
+                    suppressHydrationWarning
+                    inputMode="decimal"
+                    value={f.v}
+                    placeholder={f.ph}
+                    onChange={(e) => f.set(e.target.value.replace(/[^0-9.]/g, ""))}
+                    className="num w-full min-w-0 bg-transparent py-1.5 text-right text-[13px] text-bone outline-none placeholder:text-faint"
+                    aria-label={f.k === "TP" ? "Take-profit level" : "Stop-loss level"}
+                  />
+                </span>
+                <span className={`num mt-1 block text-right text-[10.5px] ${f.bad ? "text-alert" : "text-faint"}`}>
+                  {f.bad ? (f.k === "TP" ? (longAfter ? "Must be above index" : "Must be below index") : longAfter ? "Must be below index" : "Must be above index") : f.bps ? `${pnlAt(f.bps) >= 0 ? "+" : "−"}$${Math.abs(pnlAt(f.bps)).toFixed(2)}` : "off"}
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
 
         {!connected ? (
           <Button className="w-full" onClick={open}>Connect wallet</Button>
