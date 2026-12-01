@@ -82,9 +82,9 @@ export function PositionCard({ compact = false }: { compact?: boolean }) {
             )}
             <Row k="Entry" v={t.position ? <Num value={entryBps(t) / 100} /> : "—"} />
             <Row k="FEAR30 (smoothed)" v={<Num value={ix / 100} />} />
-            <Row k="Liquidation at" v={liq ? <Num value={liq / 100} /> : "None"} tone={liq ? "alert" : "muted"} />
+            <Row k="Liquidation at" hint="Smoothed FEAR30 level where your equity hits maintenance margin." v={liq ? <Num value={liq / 100} /> : "None"} tone={liq ? "alert" : "muted"} />
             <Row k="Collateral" v={<Usd micro={t.collateral} />} />
-            <Row k="Free to withdraw" v={<Usd micro={free} />} />
+            <Row k="Free to withdraw" hint="Collateral not needed for margin. Unrealised profit becomes withdrawable once you close." v={<Usd micro={free} />} />
             {t.position !== 0 && (
               <Button tone="ghost" className="mt-3 w-full" disabled={busy} onClick={() => run(closePosition)}>
                 Close position at market

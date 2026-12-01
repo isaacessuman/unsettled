@@ -16,6 +16,11 @@
   --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 
   --animate-draw: draw 1.6s cubic-bezier(0.65, 0, 0.35, 1) forwards;
+  --animate-flash: flash 0.9s ease-out;
+  @keyframes flash {
+    from { background-color: rgb(242 240 234 / 0.14); }
+    to { background-color: transparent; }
+  }
   @keyframes draw {
     from { stroke-dashoffset: 1; }
     to { stroke-dashoffset: 0; }

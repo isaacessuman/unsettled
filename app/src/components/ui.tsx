@@ -1,6 +1,7 @@
 "use client";
 import NumberFlow from "@number-flow/react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { Tooltip } from "./Tooltip";
 
 export function Card({ children, className = "", title, right }: { children: ReactNode; className?: string; title?: ReactNode; right?: ReactNode }) {
   return (
@@ -47,9 +48,9 @@ export function Usd({ micro, usd, dp = 2, className = "", signed = false }: { mi
 export function Stat({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
     <div className="min-w-0">
-      <div className="flex items-center gap-1 text-[11px] uppercase tracking-[0.08em] text-faint" title={hint}>
+      <div className="flex items-center gap-1 text-[11px] uppercase tracking-[0.08em] text-faint">
         {label}
-        {hint && <span className="cursor-help text-faint/70">ⓘ</span>}
+        {hint && <Tooltip text={hint} />}
       </div>
       <div className="mt-1 truncate text-[15px] text-bone">{children}</div>
     </div>
@@ -107,11 +108,14 @@ export function Field({ label, suffix, right, ...rest }: React.InputHTMLAttribut
   );
 }
 
-export function Row({ k, v, tone }: { k: ReactNode; v: ReactNode; tone?: "muted" | "signal" | "alert" }) {
+export function Row({ k, v, tone, hint }: { k: ReactNode; v: ReactNode; tone?: "muted" | "signal" | "alert"; hint?: string }) {
   const c = tone === "signal" ? "text-signal" : tone === "alert" ? "text-alert" : tone === "muted" ? "text-muted" : "text-bone";
   return (
     <div className="flex items-center justify-between py-1 text-[13px]">
-      <span className="text-muted">{k}</span>
+      <span className="flex items-center gap-1 text-muted">
+        {k}
+        {hint && <Tooltip text={hint} />}
+      </span>
       <span className={`num ${c}`}>{v}</span>
     </div>
   );

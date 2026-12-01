@@ -62,7 +62,7 @@ export function Landing() {
                 <div className="mt-2 flex items-baseline gap-3">
                   <Num value={idx ? idx.emaBps / 100 : null} className="text-6xl font-medium tracking-tight text-bone sm:text-7xl" />
                   {change !== null && first && (
-                    <span className={`num text-sm ${change >= 0 ? "text-signal" : "text-alert"}`} title="Change in smoothed FEAR30 over the history shown">
+                    <span className={`num text-sm ${change >= 0 ? "text-signal" : "text-alert"}`}>
                       {change >= 0 ? "▲" : "▼"} {Math.abs(change).toFixed(2)}
                       <span className="ml-1.5 text-faint">since {new Date(first.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                     </span>

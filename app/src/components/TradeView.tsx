@@ -12,6 +12,11 @@ import { PositionCard } from "./PositionCard";
 export function TradeView() {
   const { snap, history, slot } = useMarket();
   const [picked, setPicked] = useState<{ bps: number; n: number } | null>(null);
+  const [range, setRange] = useState<"1h" | "6h" | "all">("all");
+  const [showRaw, setShowRaw] = useState(true);
+  const last = history.at(-1)?.time ?? 0;
+  const span = range === "1h" ? 3600 : range === "6h" ? 6 * 3600 : Infinity;
+  const shown = span === Infinity ? history : history.filter((p) => p.time >= last - span);
   const idx = snap?.index;
   const perp = snap?.perp;
   const mark = idx && perp ? markBps(perp, idx.emaBps) : null;
@@ -53,10 +58,27 @@ export function TradeView() {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_300px_340px]">
         <div className="order-1 space-y-4">
-          <Card title="FEAR30" right={<span className="flex items-center gap-3 text-[11px] text-faint"><span className="flex items-center gap-1"><span className="h-0.5 w-3 bg-signal" />smoothed</span><span className="flex items-center gap-1"><span className="h-px w-3 bg-bone/40" />raw</span></span>}>
+          <Card
+            title="FEAR30"
+            right={
+              <span className="flex items-center gap-3 text-[11px]">
+                <span className="flex items-center gap-1 text-faint"><span className="h-0.5 w-3 bg-signal" />smoothed</span>
+                <button onClick={() => setShowRaw((v) => !v)} aria-pressed={showRaw} className={`flex items-center gap-1 ${showRaw ? "text-muted" : "text-faint line-through"} hover:text-bone`}>
+                  <span className="h-px w-3 bg-bone/40" />raw
+                </button>
+                <span className="flex rounded-md border border-graphite p-0.5">
+                  {(["1h", "6h", "all"] as const).map((r) => (
+                    <button key={r} onClick={() => setRange(r)} aria-pressed={range === r} className={`rounded px-1.5 py-0.5 uppercase ${range === r ? "bg-raise text-bone" : "text-faint hover:text-muted"}`}>
+                      {r}
+                    </button>
+                  ))}
+                </span>
+              </span>
+            }
+          >
             <div className="px-2 pb-2 pt-1">
               {history.length > 1 ? (
-                <FearChart points={history} markBps={mark} />
+                <FearChart points={shown} markBps={mark} showRaw={showRaw} fitKey={`${range}-${showRaw}`} />
               ) : (
                 <div className="grid h-[260px] place-items-center text-sm text-faint sm:h-[340px]">
                   <span className="flex items-center gap-2"><span className="size-1.5 animate-ping rounded-full bg-signal" /> Reading index history from chain…</span>

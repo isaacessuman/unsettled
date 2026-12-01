@@ -16,6 +16,7 @@ const RANGES = [
   { value: "20", label: "±20%", pct: 20 },
   { value: "10", label: "±10%", pct: 10 },
   { value: "5", label: "±5%", pct: 5 },
+  { value: "custom", label: "Custom", pct: 0 },
 ] as const;
 type RangeKey = (typeof RANGES)[number]["value"];
 
@@ -28,6 +29,7 @@ export function HedgeFlow() {
   const [venue, setVenue] = useState<(typeof VENUES)[number]>("Orca");
   const [lpStr, setLpStr] = useState("10000");
   const [range, setRange] = useState<RangeKey>("10");
+  const [customPct, setCustomPct] = useState(15);
   const [strength, setStrength] = useState(100);
   const [bufferX, setBufferX] = useState(2);
   const [busy, setBusy] = useState(false);
@@ -35,7 +37,7 @@ export function HedgeFlow() {
   const perp = snap?.perp;
   const idx = snap?.index;
   const lpUsd = Math.max(0, Number(lpStr) || 0);
-  const rangePct = RANGES.find((r) => r.value === range)!.pct;
+  const rangePct = range === "custom" ? customPct : RANGES.find((r) => r.value === range)!.pct;
 
   const calc = useMemo(() => {
     if (!perp || !idx) return null;
@@ -129,6 +131,17 @@ export function HedgeFlow() {
                   <span className="num text-faint">{calc ? `${calc.c.toFixed(1)}× full-range risk` : ""}</span>
                 </p>
                 <Segmented size="sm" value={range} onChange={setRange} options={RANGES.map((r) => ({ value: r.value, label: r.label }))} />
+                {range === "custom" && (
+                  <div className="mt-3">
+                    <p className="mb-1 flex justify-between text-xs text-muted">
+                      <span className="num text-bone">±{customPct}%</span>
+                      <span className="num text-faint">
+                        ${(((snap?.spotMicro ?? 0) / 1e6) * (1 - customPct / 100)).toFixed(2)} – ${(((snap?.spotMicro ?? 0) / 1e6) * (1 + customPct / 100)).toFixed(2)}
+                      </span>
+                    </p>
+                    <input type="range" min={1} max={90} value={customPct} onChange={(e) => setCustomPct(+e.target.value)} className="w-full" aria-label="Custom range width" />
+                  </div>
+                )}
                 <p className="mt-2 text-xs leading-relaxed text-faint">Tighter ranges earn more fees and lose more when SOL moves.</p>
               </div>
             </div>
@@ -180,7 +193,20 @@ export function HedgeFlow() {
                   <p className="mt-2 text-3xl font-semibold tracking-tight">
                     Long <Num value={calc.plan.contracts} dp={0} className="text-signal" /> FEAR30
                   </p>
-                  <p className="mt-1 text-sm text-muted">
+                  {calc.held > 0 && (
+                    <div className="mt-3 max-w-sm">
+                      <div className="mb-1 flex justify-between text-[11px] text-faint">
+                        <span>Already hedged</span>
+                        <span className="num">
+                          {calc.held.toLocaleString()} / {calc.plan.contracts.toLocaleString()} · {Math.min(999, Math.round((calc.held / Math.max(1, calc.plan.contracts)) * 100))}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-graphite">
+                        <div className="h-full rounded-full bg-signal transition-all duration-500" style={{ width: `${Math.min(100, (calc.held / Math.max(1, calc.plan.contracts)) * 100)}%` }} />
+                      </div>
+                    </div>
+                  )}
+                  <p className="mt-3 text-sm text-muted">
                     Pays about <span className="num text-bone">{fmtUsd(calc.plan.contracts * 0.01)}</span> for every point FEAR30 rises. Your LP loses about{" "}
                     <span className="num text-bone">{fmtUsd(calc.plan.lossPerPoint)}</span> per point.
                   </p>
@@ -190,18 +216,23 @@ export function HedgeFlow() {
                   </div>
                 </div>
                 <div className="border-t border-graphite bg-raise/40 p-5 xl:border-l xl:border-t-0">
-                  <Row k="Expected 30-day vol cost of your LP" v={fmtUsd(calc.plan.expectedLoss, 0)} />
+                  <Row k="Expected 30-day vol cost of your LP" hint="What your LP is expected to lose to price swings over 30 days at today's FEAR30 (LVR ≈ V·σ²·τ/8, scaled by your range). Fees usually offset some or all of it." v={fmtUsd(calc.plan.expectedLoss, 0)} />
                   <Row k="Today's FEAR30" v={<Num value={(idx?.emaBps ?? 0) / 100} />} />
-                  <Row k="Est. entry" v={<Num value={calc.avgBps / 100} />} />
-                  <Row k="This order" v={<span><span className="num">{calc.buy.toLocaleString()}</span> <span className="text-faint">·</span> <Usd micro={notional(calc.buy, calc.avgBps)} /></span>} />
+                  <Row k="Est. entry" hint="Average price from walking today's order book." v={<Num value={calc.avgBps / 100} />} />
+                  <Row k="This order" v={calc.buy === 0 ? "—" : <span><span className="num">{calc.buy.toLocaleString()}</span> <span className="text-faint">·</span> <Usd micro={notional(calc.buy, calc.avgBps)} /></span>} />
                   <Row k="Trading fee" v={<Usd micro={calc.feeMicro} />} tone="muted" />
-                  <Row k="Liquidation if FEAR30 falls to" v={calc.liq ? <Num value={calc.liq / 100} /> : "None"} tone={calc.liq ? "alert" : "muted"} />
+                  <Row k="Liquidation if FEAR30 falls to" hint="If smoothed FEAR30 drops to this level your hedge is taken over by a liquidator. Raise the safety buffer to push it lower." v={calc.liq ? <Num value={calc.liq / 100} /> : "None"} tone={calc.liq ? "alert" : "muted"} />
                   <div className="my-3 border-t border-graphite" />
                   <Row k="Deposit now" v={<Usd micro={calc.needDeposit} />} />
                   {calc.capped && <p className="mt-2 text-xs text-bone">Reduced to fit today&apos;s position and open-interest limits, which grow with ladder liquidity.</p>}
                   {calc.held > 0 && (
                     <p className="mt-2 text-xs text-signal">
-                      You already hold {calc.held.toLocaleString()} long{calc.buy === 0 ? ". You're fully hedged at this size." : `; this adds ${calc.buy.toLocaleString()} more.`}
+                      You already hold {calc.held.toLocaleString()} long
+                      {calc.buy > 0
+                        ? `; this adds ${calc.buy.toLocaleString()} more.`
+                        : calc.held > calc.plan.contracts * 1.1
+                          ? `, ${(calc.held - calc.plan.contracts).toLocaleString()} more than this plan needs. You can reduce it on Trade.`
+                          : ". You're fully hedged at this size."}
                     </p>
                   )}
                   {calc.buy > 0 && calc.fillable === 0 && <p className="mt-2 text-xs text-bone">No sellers on the book right now. Try again in a few seconds.</p>}

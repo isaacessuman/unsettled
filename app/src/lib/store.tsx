@@ -48,7 +48,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     histBusy.current = true;
     try {
       const first = newest.current === undefined;
-      const h = await fetchHistory(connection, feeBps.current, newest.current, first ? 400 : 100);
+      const h = await fetchHistory(connection, feeBps.current, newest.current, first ? 300 : 100);
       newest.current = h.newest;
       if (h.points.length) setHistory((prev) => mergePoints(prev, h.points));
       if (h.fills.length) setFills((prev) => [...h.fills, ...prev].slice(0, 80));

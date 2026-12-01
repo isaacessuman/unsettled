@@ -3,10 +3,10 @@ import { useEffect, useRef } from "react";
 import { AreaSeries, ColorType, createChart, CrosshairMode, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
 import type { IndexPoint } from "@/lib/chain";
 
-type Props = { points: IndexPoint[]; markBps?: number | null; className?: string; showRaw?: boolean };
+type Props = { points: IndexPoint[]; markBps?: number | null; className?: string; showRaw?: boolean; fitKey?: string };
 
 /** FEAR30 (smoothed) as the main line, raw reading as a faint line, mark as a price line. */
-export function FearChart({ points, markBps, className = "h-[260px] sm:h-[340px]", showRaw = true }: Props) {
+export function FearChart({ points, markBps, className = "h-[260px] sm:h-[340px]", showRaw = true, fitKey = "" }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const ema = useRef<ISeriesApi<"Area"> | null>(null);
@@ -52,6 +52,11 @@ export function FearChart({ points, markBps, className = "h-[260px] sm:h-[340px]
     ema.current.setData(pts.map((p) => ({ time: p.time as UTCTimestamp, value: p.ema / 100 })));
     raw.current?.setData(pts.map((p) => ({ time: p.time as UTCTimestamp, value: p.fear30 / 100 })));
   }, [points]);
+
+  // Refit only when the caller changes the window, not on every new point.
+  useEffect(() => {
+    chart.current?.timeScale().fitContent();
+  }, [fitKey]);
 
   useEffect(() => {
     if (!ema.current) return;

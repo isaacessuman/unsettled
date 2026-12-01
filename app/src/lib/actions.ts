@@ -8,7 +8,7 @@ import idl from "./idl/unsettled.json";
 import { INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, RPC_URL, USDC_MINT, VAULT_PDA } from "./config";
 import { useMarket } from "./store";
 import { useToast } from "./toast";
-import type { OrderState } from "./chain";
+import { parseTx, type OrderState } from "./chain";
 
 export type Side = "buy" | "sell";
 
@@ -51,6 +51,29 @@ export function useActions() {
   const owner = wallet.publicKey;
   const userUsdc = owner ? getAssociatedTokenAddressSync(USDC_MINT, owner) : null;
 
+  const feeBps = snap?.perp?.takerFeeBps ?? 0;
+  /** "Filled 1,205 at 85.05 · fee $1.02" from the confirmed transaction's logs. */
+  const summarise = useCallback(
+    async (sig: string) => {
+      try {
+        const tx = await connection.getTransaction(sig, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+        const { orders } = parseTx(tx, sig, feeBps);
+        const parts = orders.map((o) => {
+          const bits: string[] = [];
+          if (o.filled) bits.push(`Filled ${o.filled.toLocaleString()}${o.priceBps ? ` at ${(o.priceBps / 100).toFixed(2)}` : ""}`);
+          if (o.rested) bits.push(`${o.rested.toLocaleString()} resting on the book`);
+          if (!o.filled && !o.rested) bits.push("Nothing filled at that price");
+          if (o.feeMicro) bits.push(`fee $${(o.feeMicro / 1e6).toFixed(2)}`);
+          return bits.join(" · ");
+        });
+        return parts.join(" / ") || undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    [connection, feeBps],
+  );
+
   const send = useCallback(
     async (title: string, ixs: TransactionInstruction[], done: string) => {
       if (!owner) throw new Error("Connect a wallet first");
@@ -66,7 +89,7 @@ export function useActions() {
         toast.update(id, { detail: "Submitted. Waiting for confirmation…", sig });
         const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
         if (res.value.err) throw new Error(JSON.stringify(res.value.err));
-        toast.update(id, { kind: "ok", title: done, detail: undefined, sig });
+        toast.update(id, { kind: "ok", title: done, detail: await summarise(sig), sig });
         await refresh();
         return sig;
       } catch (e) {
@@ -74,7 +97,7 @@ export function useActions() {
         throw e;
       }
     },
-    [owner, toast, connection, wallet, refresh],
+    [owner, toast, connection, wallet, refresh, summarise],
   );
 
   /** Instructions that make sure the wallet has a trader slot; returns the slot to use. */

@@ -3,7 +3,7 @@
 import { BorshCoder, type Idl } from "@anchor-lang/core";
 import { Connection, PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
 import idl from "./idl/unsettled.json";
-import { CONFIG_PDA, INDEX_PDA, INDEX_STALE_SECS, PERP_PDA, PYTH_SOL_USD, ladderPda } from "./config";
+import { CONFIG_PDA, INDEX_PDA, INDEX_STALE_SECS, PERP_PDA, PROGRAM_ID, PYTH_SOL_USD, ladderPda } from "./config";
 import { impliedVol, poolD, poolValueMicro, YEAR_SECS, type PoolState } from "./math";
 
 export const coder = new BorshCoder(idl as Idl);
@@ -233,52 +233,73 @@ export type Fill = { sig: string; time: number; side: "buy" | "sell"; qty: numbe
 const FEAR_LOG = /FEAR30 (\d+) bps \(ema (\d+)\), spot (\d+)/;
 const FILL_LOG = /filled (\d+) rested (\d+) order (\d+) fee (\d+)/;
 
+type Tx = Awaited<ReturnType<Connection["getTransaction"]>>;
+
+export type OrderResult = { filled: number; rested: number; orderId: number; feeMicro: number; priceBps: number | null; side: "buy" | "sell" };
+
+/** FEAR30 points and place_order results from one transaction's logs. */
+export function parseTx(tx: Tx, sig: string, takerFeeBps: number, fallbackTime = 0) {
+  const points: IndexPoint[] = [];
+  const fills: Fill[] = [];
+  const orders: OrderResult[] = [];
+  if (!tx?.meta?.logMessages) return { points, fills, orders };
+  const time = tx.blockTime ?? fallbackTime;
+  const logs = tx.meta.logMessages;
+  for (const line of logs) {
+    const m = FEAR_LOG.exec(line);
+    if (m) points.push({ time, fear30: +m[1], ema: +m[2], spot: +m[3] });
+  }
+  // Pair each place_order instruction with its "filled" log line, in order.
+  const msg = tx.transaction.message;
+  const keys = msg.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
+  const placeIxs = msg.compiledInstructions
+    .filter((ix) => keys.get(ix.programIdIndex)?.equals(PROGRAM_ID))
+    .map((ix) => {
+      try {
+        return coder.instruction.decode(Buffer.from(ix.data));
+      } catch {
+        return null;
+      }
+    })
+    .filter((d): d is NonNullable<typeof d> => d?.name === "place_order");
+  const fillLines = logs.map((l) => FILL_LOG.exec(l)).filter(Boolean) as RegExpExecArray[];
+  fillLines.forEach((f, i) => {
+    const filled = +f[1];
+    const fee = +f[4];
+    const ix: any = placeIxs[i]?.data;
+    if (!ix) return;
+    const side = "bid" in ix.side || "Bid" in ix.side ? "buy" : "sell";
+    // fee = ceil(notional · fee_bps / 10_000); notional = qty · price · 100
+    const priceBps = filled && takerFeeBps ? Math.round((fee * 10_000) / takerFeeBps / (filled * 100)) : null;
+    orders.push({ filled, rested: +f[2], orderId: +f[3], feeMicro: fee, priceBps, side });
+    if (filled && priceBps) fills.push({ sig, time, side, qty: filled, priceBps, trader: n(ix.slot) });
+  });
+  return { points, fills, orders };
+}
+
 /**
  * Every update_index and every trade touches the index account, so one
- * signature scan gives both the FEAR30 series and the tape.
+ * signature scan gives both the FEAR30 series and the tape. Transactions are
+ * fetched in JSON-RPC batches; RPCs that refuse batches fall back to one by one.
  */
 export async function fetchHistory(conn: Connection, takerFeeBps: number, until?: string, limit = 200) {
   const sigs: ConfirmedSignatureInfo[] = await conn.getSignaturesForAddress(INDEX_PDA, { limit, until });
   const ok = sigs.filter((s) => !s.err);
   const points: IndexPoint[] = [];
   const fills: Fill[] = [];
-  const chunks: ConfirmedSignatureInfo[][] = [];
-  for (let i = 0; i < ok.length; i += 25) chunks.push(ok.slice(i, i + 25));
-  for (const chunk of chunks) {
-    const txs = await Promise.all(
-      chunk.map((s) => conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }).catch(() => null)),
-    );
+  const opts = { maxSupportedTransactionVersion: 0, commitment: "confirmed" as const };
+  for (let i = 0; i < ok.length; i += 50) {
+    const chunk = ok.slice(i, i + 50);
+    let txs: Tx[];
+    try {
+      txs = await conn.getTransactions(chunk.map((c) => c.signature), opts);
+    } catch {
+      txs = await Promise.all(chunk.map((c) => conn.getTransaction(c.signature, opts).catch(() => null)));
+    }
     txs.forEach((tx, j) => {
-      if (!tx?.meta?.logMessages) return;
-      const time = tx.blockTime ?? chunk[j].blockTime ?? 0;
-      const logs = tx.meta.logMessages;
-      for (const line of logs) {
-        const m = FEAR_LOG.exec(line);
-        if (m) points.push({ time, fear30: +m[1], ema: +m[2], spot: +m[3] });
-      }
-      // Pair each place_order instruction with its "filled" log line, in order.
-      const msg = tx.transaction.message;
-      const keys = msg.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
-      const placeIxs = msg.compiledInstructions
-        .filter((ix) => keys.get(ix.programIdIndex)?.equals(new PublicKey(idl.address)))
-        .map((ix) => {
-          try {
-            return coder.instruction.decode(Buffer.from(ix.data));
-          } catch {
-            return null;
-          }
-        })
-        .filter((d): d is NonNullable<typeof d> => d?.name === "place_order");
-      const fillLines = logs.map((l) => FILL_LOG.exec(l)).filter(Boolean) as RegExpExecArray[];
-      fillLines.forEach((f, i) => {
-        const filled = +f[1];
-        const fee = +f[4];
-        const ix: any = placeIxs[i]?.data;
-        if (!filled || !ix || !takerFeeBps) return;
-        // fee = ceil(notional · fee_bps / 10_000); notional = qty · price · 100
-        const priceBps = Math.round((fee * 10_000) / takerFeeBps / (filled * 100));
-        fills.push({ sig: chunk[j].signature, time, side: "bid" in ix.side || "Bid" in ix.side ? "buy" : "sell", qty: filled, priceBps, trader: n(ix.slot) });
-      });
+      const r = parseTx(tx, chunk[j].signature, takerFeeBps, chunk[j].blockTime ?? 0);
+      points.push(...r.points);
+      fills.push(...r.fills);
     });
   }
   points.sort((a, b) => a.time - b.time);

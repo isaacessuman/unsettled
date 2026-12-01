@@ -103,9 +103,9 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
 
         <div className="rounded-xl border border-graphite bg-ink/60 px-3 py-2">
           <Row k={type === "market" ? "Worst price" : "Limit"} v={q?.limit ? <Num value={q.limit / 100} /> : "—"} />
-          <Row k="Margin required" v={<Usd micro={q?.imAfter} />} />
+          <Row k="Margin required" hint="Initial margin is a third of position value (3× leverage), plus any loss your open orders would lock in at today's index." v={<Usd micro={q?.imAfter} />} />
           <Row k={type === "market" ? "Fee" : "Fee if it fills now"} v={<Usd micro={q?.feeMicro} />} tone="muted" />
-          <Row k="Liquidation at" v={q?.liq ? <Num value={q.liq / 100} /> : "None"} tone={q?.liq ? "alert" : "muted"} />
+          <Row k="Liquidation at" hint="Smoothed FEAR30 level where your equity hits maintenance margin (20% of position value)." v={q?.liq ? <Num value={q.liq / 100} /> : "None"} tone={q?.liq ? "alert" : "muted"} />
           {q && q.deposit > 0 && <Row k="Deposit from wallet" v={<Usd micro={q.deposit} />} tone="signal" />}
         </div>
         {q && q.limit !== null && !q.inBand && <p className="text-xs text-alert">Price must be within 50% of FEAR30.</p>}
