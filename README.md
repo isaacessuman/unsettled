@@ -59,6 +59,41 @@ Pyth prices land every slot; cranks, funding and liquidations cost fractions of 
 pm-AMM is a Solana-native prediction-market engine whose Gaussian pricing maps directly onto
 an implied-vol inversion. Unsettled adds the oracle settlement pm-AMM was missing.
 
+## Why pm-AMM
+
+FEAR30 is only as good as the prices it reads. We need a continuous, always-quoted
+probability for "SOL below $K on date T" at several strikes and dates, from day one,
+with no market makers of our own. pm-AMM is the only design that gives us that.
+
+| Alternative | Why it doesn't work for a volatility index |
+|---|---|
+| **Order book** | Far-from-the-money strikes sit empty or with a wide spread most of the time. An empty book has no price, so no implied vol. |
+| **LMSR** | Needs a subsidy pool sized up front, and its liquidity doesn't change as expiry approaches, so prices near expiry are either too jumpy or too expensive to correct. |
+| **Constant-product AMM** | Liquidity is spread over prices that never matter, and LPs lose more and more to informed traders as expiry nears (LVR grows), so they leave right when the price matters most. |
+| **Parimutuel** | No tradable price until settlement. Nothing to read an index from. |
+
+What pm-AMM makes possible:
+
+- **Its price is a Gaussian probability.** `P = Φ((y − x) / L_eff)`. A lognormal model of SOL
+  gives `P = Φ(d)`, so implied vol comes out of the pool reserves with one Φ⁻¹ and a
+  quadratic, computed on-chain in the same transaction. No off-chain quotes.
+- **Liquidity tightens with time** (`L_eff = L₀·√(T − t)`), keeping LP losses even over the
+  market's life. Ladder pools stay quoted until expiry, so the index never goes dark.
+- **A pool from t = 0.** Every strike has a price the moment we create it. That's what lets
+  one program spin up a full ladder (and The Roll's 6-minute ladder) on its own.
+- **The integration goes both ways.** Unsettled creates and resolves pm-AMM markets via
+  CPI with a program-owned authority, reads their reserves for the index, sizes the perp's
+  open-interest cap from their depth, and earns their creator fee. In return pm-AMM gets
+  what its docs list as missing: permissionless resolution from Pyth instead of a
+  creator's word.
+
+## Built during the hackathon
+
+Everything in this repo was written from Dec 1, 2026: the Anchor program, the web app,
+the keeper and the tests. Only the design notes in `docs/DESIGN.md` predate it (prep,
+allowed by the rules). Open-source components used unmodified: PREDICT pm-AMM (via CPI),
+Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
+
 ## What's real
 
 | | Status |
@@ -99,6 +134,8 @@ transactions. Leave it unset to have wallets pay their own fees.
 **Email / passkey login:** set `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`
 in `app/.env.local` (Turnkey dashboard → Authentication → Auth Proxy, with your origin allowed).
 
+**Traction:** `/proof` counts users, trades, volume and fees on the perp and on the pm-AMM markets we created, straight from transaction history (`/api/traction`). Put our own keeper and market-maker wallets in `TRACTION_EXCLUDE=pubkey1,pubkey2` so they never count as users (the admin is always excluded). `TRACTION_RPC_URL` can point the scan at a faster RPC.
+
 Test fixtures in `tests/fixtures/` are dumped from mainnet:
 `solana program dump -u m GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y tests/fixtures/pm_amm.so` (and Metaplex `metaqbx…`).
 
@@ -109,7 +146,6 @@ Test fixtures in `tests/fixtures/` are dumped from mainnet:
 - [Anchor](https://www.anchor-lang.com), [LiteSVM](https://github.com/LiteSVM/litesvm), [Surfpool](https://solana.com/docs/tools/surfpool).
 - [Turnkey](https://www.turnkey.com) — embedded wallets for email / passkey login.
 - [Volmex](https://volmex.finance) — SVIV, charted as a reference.
-- OrbitFlare — RPC.
 - Design of the fixed-slot order book and safety section inspired by Roster.
 
 ## License

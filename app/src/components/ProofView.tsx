@@ -19,6 +19,7 @@ import {
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { PublicKey } from "@solana/web3.js";
 import { pendingFunding, shortKey } from "@/lib/math";
+import type { Traction } from "@/lib/traction";
 
 // pm-AMM pays half of every ladder swap fee to the market creator: our wallet PDA.
 const LADDER_FEES = getAssociatedTokenAddressSync(USDC_MINT, WALLET_PDA, true);
@@ -226,22 +227,22 @@ export function ProofView() {
         </Card>
       </div>
 
+      <TractionCard />
+
       <Card className="mt-4" title="What's real, what isn't">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-sm">
-            <tbody className="divide-y divide-graphite">
-              {REAL.map((r) => (
-                <tr key={r.what}>
-                  <td className="w-[34%] px-5 py-3 align-top font-medium">{r.what}</td>
-                  <td className="w-24 py-3 align-top">
-                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${BADGE[r.status]}`}>{BADGE_TEXT[r.status]}</span>
-                  </td>
-                  <td className="px-5 py-3 align-top text-muted">{r.note}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul className="divide-y divide-graphite text-sm">
+          {REAL.map((r) => (
+            <li key={r.what} className="grid gap-x-5 gap-y-1.5 px-5 py-3 sm:grid-cols-[34%_6rem_1fr]">
+              <div className="flex items-start justify-between gap-3 font-medium sm:contents">
+                <span>{r.what}</span>
+                <span className="shrink-0 sm:pt-0.5">
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${BADGE[r.status]}`}>{BADGE_TEXT[r.status]}</span>
+                </span>
+              </div>
+              <p className="text-muted">{r.note}</p>
+            </li>
+          ))}
+        </ul>
       </Card>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -292,5 +293,70 @@ function Item({ k, children }: { k: string; children: React.ReactNode }) {
       <dt className="text-[11px] uppercase tracking-[0.08em] text-faint">{k}</dt>
       <dd className="mt-0.5 text-[15px] text-bone">{children}</dd>
     </div>
+  );
+}
+
+function useTraction() {
+  const [data, setData] = useState<Traction | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      fetch("/api/traction")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => live && d && !d.error && setData(d))
+        .catch(() => {});
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  return data;
+}
+
+function TractionCard() {
+  const t = useTraction();
+  const num = (x: number | undefined) => (t ? (x ?? 0).toLocaleString() : "…");
+  return (
+    <Card
+      className="mt-4"
+      title="Traction"
+      right={<span className="text-[11px] text-faint">counted from the chain, every minute</span>}
+    >
+      <div className="grid gap-px bg-graphite sm:grid-cols-3">
+        <div className="bg-panel p-5">
+          <div className="text-[11px] uppercase tracking-[0.08em] text-faint">Users</div>
+          <div className="num mt-1 text-3xl text-bone">{num(t?.users)}</div>
+          <p className="mt-2 text-xs leading-relaxed text-faint">
+            Wallets that opened a perp account, traded our pm-AMM markets or added liquidity. Our keeper, market maker and admin are left out.
+          </p>
+        </div>
+        <div className="bg-panel p-5">
+          <div className="text-[11px] uppercase tracking-[0.08em] text-faint">PREDICT pm-AMM ({num(t?.pmAmm.markets)} markets we created)</div>
+          <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+            <Item k="Traders"><span className="num">{num(t?.pmAmm.traders)}</span></Item>
+            <Item k="Trades"><span className="num">{num(t?.pmAmm.swaps)}</span></Item>
+            <Item k="Volume"><Usd micro={t ? t.pmAmm.volumeMicro : null} /></Item>
+            <Item k="Fees generated"><Usd micro={t ? t.pmAmm.feesMicro : null} /></Item>
+          </dl>
+        </div>
+        <div className="bg-panel p-5">
+          <div className="text-[11px] uppercase tracking-[0.08em] text-faint">FEAR30 perp</div>
+          <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+            <Item k="Accounts"><span className="num">{num(t?.perp.accounts)}</span></Item>
+            <Item k="Trades"><span className="num">{num(t?.perp.trades)}</span></Item>
+            <Item k="Volume"><Usd micro={t ? t.perp.volumeMicro : null} /></Item>
+            <Item k="Fees generated"><Usd micro={t ? t.perp.feesMicro : null} /></Item>
+          </dl>
+        </div>
+      </div>
+      <p className="border-t border-graphite px-5 py-3 text-xs leading-relaxed text-faint">
+        {IS_LOCAL
+          ? "On the local fork these are demo wallets. On mainnet the same count runs on real accounts."
+          : "Every number is re-counted from transaction history; nothing is entered by hand."}
+        {t?.partial ? " Showing the most recent 1,000 transactions per account, so totals are a lower bound." : ""}
+      </p>
+    </Card>
   );
 }

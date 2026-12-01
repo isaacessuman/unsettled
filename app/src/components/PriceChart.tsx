@@ -187,7 +187,7 @@ export function PriceChart({ points, fills, mySlot, lines }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Toolbar */}
-      <div className="flex items-center gap-1 border-b border-graphite px-2 py-1.5 text-[11.5px]">
+      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-graphite px-2 py-1.5 text-[11.5px] [scrollbar-width:none] [&>*]:shrink-0">
         {INTERVALS.map((i) => (
           <button
             key={i.key}

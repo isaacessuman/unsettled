@@ -350,3 +350,16 @@ Tests: 18 unit + 10 ladder (2 ignored) + 4 perp, all passing. Binary 378,000 byt
 
 Not built (on the cut list): commitment vaults. Mainnet decision still open: the per-trader
 cap is 20,000 contracts (≈$16 at 80%), above the planned $5–10.
+
+## Build log: judging prep (Dec 1)
+
+- README: "Why pm-AMM" (vs order book, LMSR, constant-product, parimutuel) and "Built during
+  the hackathon". OrbitFlare credit removed until we actually claim and use their RPC.
+- `/proof` traction panel (`/api/traction`): users, trades, volume and fees on the perp and on
+  our pm-AMM markets, counted from transaction history; our own wallets excluded via
+  `TRACTION_EXCLUDE`.
+- Mobile: chart toolbar no longer widens /trade; "What's real" stacks on phones. All pages
+  checked at 390px with no sideways scroll.
+- **Gap found:** nothing in the app trades the pm-AMM ladder markets, so pm-AMM traction (the
+  PREDICT bounty's biggest criterion) stays at zero even with real users. Needs an in-app way
+  to buy ladder outcomes.
