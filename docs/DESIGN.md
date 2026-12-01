@@ -161,3 +161,19 @@ The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range consta
 - Volmex SVIV: https://volmex.finance/indices/sviv · BVIV perps: https://cryptobriefing.com/volmex-bitcoin-volatility-futures-hyperliquid/
 - UMA dispute: https://www.theblock.co/post/348171 · Polymarket + Chainlink: https://www.theblock.co/news/ecosystems/2025-09-12-polymarket-turns-to-chainlink-oracles-for-resolution-of-price-focused-bets-370444
 - Pyth historical data: https://docs.pyth.network/price-feeds/use-historical-price-data · Surfpool: https://solana.com/docs/tools/surfpool
+
+## Competitive check (Dec 1)
+
+At least seven other entries build on pm-AMM. Several already auto-resolve markets
+from an oracle: Cadence (off-chain Express server + Pyth), PredictPulse (multi-oracle),
+Agent Call Markets (Pyth), Sentinel, DropGuard (CoinGecko, manual). None builds a
+volatility index or a perp on top of pm-AMM.
+
+Consequence: "auto-resolution" is not our headline. FEAR30 + Hedge my LP is.
+Our resolver stays as supporting infrastructure, and its edge is that it is fully
+on-chain: the market authority is our program's PDA, so the only way a ladder
+market can resolve is our instruction reading a Pyth price for the right window.
+No server, no keeper key that can mis-resolve.
+
+pm-AMM interface: `idls/pm_amm.json` (from `@pm-amm/sdk` 0.2.0; the on-chain
+metadata copy is corrupt). `resolve_market` takes `signer` + `market` and a `Side`.
