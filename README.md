@@ -22,5 +22,16 @@ cd scripts && pnpm install && KEYPAIR=/path/to/localnet-only.json pnpm e2e:surfn
 KEYPAIR=/path/to/localnet-only.json pnpm fear30:surfnet   # FEAR30 with real USDC liquidity + a trade (fresh fork)
 ```
 
+### Web app
+
+```bash
+KEYPAIR=/path/to/localnet-only.json node scripts/demo-surfnet.cjs   # seed ladders, FEAR30, perp + market maker, then keep cranking
+cd app && pnpm install && pnpm dev                                   # http://localhost:3000
+```
+
+On the fork the app offers a local demo wallet and a test-USDC faucet (Surfpool cheatcodes). On mainnet
+(`NEXT_PUBLIC_CLUSTER=mainnet`, `NEXT_PUBLIC_RPC_URL=...`) it uses Phantom, Solflare or Backpack via Wallet Standard.
+After changing the program, run `pnpm sync-idl` in `app/`.
+
 Test fixtures in `tests/fixtures/` are dumped from mainnet:
 `solana program dump -u m GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y tests/fixtures/pm_amm.so` (and Metaplex `metaqbx…`).

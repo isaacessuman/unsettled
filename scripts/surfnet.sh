@@ -9,4 +9,4 @@
 # avoid public-RPC rate limits. Never commit that URL.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec surfpool start --network mainnet --no-tui "$@"
+exec surfpool start --network mainnet --no-tui --no-deploy "$@"

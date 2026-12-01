@@ -1,0 +1,180 @@
+"use client";
+import { useCallback, useMemo } from "react";
+import { BN, Program, type Idl } from "@anchor-lang/core";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type TransactionInstruction } from "@solana/web3.js";
+import idl from "./idl/unsettled.json";
+import { INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, RPC_URL, USDC_MINT, VAULT_PDA } from "./config";
+import { useMarket } from "./store";
+import { useToast } from "./toast";
+import type { OrderState } from "./chain";
+
+export type Side = "buy" | "sell";
+
+const ERRORS = new Map<number, string>((idl.errors ?? []).map((e: { code: number; msg?: string; name: string }) => [e.code, e.msg ?? e.name]));
+
+export function friendlyError(e: unknown): string {
+  const text = e instanceof Error ? `${e.message} ${(e as { logs?: string[] }).logs?.join(" ") ?? ""}` : String(e);
+  const hex = /custom program error: 0x([0-9a-f]+)/i.exec(text);
+  if (hex) return ERRORS.get(parseInt(hex[1], 16)) ?? `Program error ${parseInt(hex[1], 16)}`;
+  const anchor = /Error Code: (\w+)\. Error Number: (\d+)\. Error Message: ([^.]+)/.exec(text);
+  if (anchor) return anchor[3];
+  if (/User rejected|rejected the request/i.test(text)) return "You cancelled the request in your wallet.";
+  if (/insufficient funds|insufficient lamports/i.test(text)) return "Not enough SOL or USDC for this transaction.";
+  return text.slice(0, 180);
+}
+
+/** Price limit for an IOC that sweeps `qty` from the book, with `slip` tolerance. */
+export function sweepLimit(side: Side, qty: number, book: { bids: OrderState[]; asks: OrderState[] }, indexBps: number, slip = 0.01) {
+  const levels = side === "buy" ? book.asks : book.bids;
+  if (!levels.length) return null;
+  let left = qty;
+  let px = levels[0].priceBps;
+  for (const o of levels) {
+    px = o.priceBps;
+    left -= o.qty;
+    if (left <= 0) break;
+  }
+  const band = Math.floor((indexBps * ORDER_BAND_BPS) / BPS);
+  const limit = side === "buy" ? Math.ceil(px * (1 + slip)) : Math.floor(px * (1 - slip));
+  return Math.min(Math.max(limit, indexBps - band + 1), indexBps + band - 1);
+}
+
+export function useActions() {
+  const { connection } = useConnection();
+  const wallet = useWallet();
+  const { snap, slot, refresh } = useMarket();
+  const toast = useToast();
+
+  const program = useMemo(() => new Program(idl as Idl, { connection }), [connection]);
+  const owner = wallet.publicKey;
+  const userUsdc = owner ? getAssociatedTokenAddressSync(USDC_MINT, owner) : null;
+
+  const send = useCallback(
+    async (title: string, ixs: TransactionInstruction[], done: string) => {
+      if (!owner) throw new Error("Connect a wallet first");
+      const id = toast.push({ kind: "pending", title, detail: "Confirm in your wallet…" });
+      try {
+        const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ...ixs);
+        const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+        tx.recentBlockhash = blockhash;
+        tx.feePayer = owner;
+        const sim = await connection.simulateTransaction(tx);
+        if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
+        const sig = await wallet.sendTransaction(tx, connection, { skipPreflight: true });
+        toast.update(id, { detail: "Submitted. Waiting for confirmation…", sig });
+        const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+        if (res.value.err) throw new Error(JSON.stringify(res.value.err));
+        toast.update(id, { kind: "ok", title: done, detail: undefined, sig });
+        await refresh();
+        return sig;
+      } catch (e) {
+        toast.update(id, { kind: "error", title: "Transaction failed", detail: friendlyError(e) });
+        throw e;
+      }
+    },
+    [owner, toast, connection, wallet, refresh],
+  );
+
+  /** Instructions that make sure the wallet has a trader slot; returns the slot to use. */
+  const ensureSlot = useCallback(async (): Promise<{ slot: number; ixs: TransactionInstruction[] }> => {
+    if (!owner || !snap?.perp) throw new Error("Market not loaded");
+    if (slot >= 0) return { slot, ixs: [] };
+    const free = snap.perp.traders.findIndex((t) => t.owner === "11111111111111111111111111111111");
+    if (free < 0) throw new Error("All trader seats are taken in this beta");
+    const ix = await program.methods.registerTrader().accountsPartial({ owner, perp: PERP_PDA }).instruction();
+    return { slot: free, ixs: [ix] };
+  }, [owner, snap, slot, program]);
+
+  const depositIx = useCallback(
+    (s: number, micro: number) =>
+      program.methods
+        .deposit(s, new BN(micro))
+        .accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA, vault: VAULT_PDA, userCollateral: userUsdc!, tokenProgram: TOKEN_PROGRAM_ID })
+        .instruction(),
+    [program, owner, userUsdc],
+  );
+
+  const orderIx = useCallback(
+    (s: number, side: Side, priceBps: number, qty: number, ioc: boolean) =>
+      program.methods
+        .placeOrder(s, side === "buy" ? { bid: {} } : { ask: {} }, priceBps, new BN(qty), ioc)
+        .accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA })
+        .instruction(),
+    [program, owner],
+  );
+
+  const deposit = useCallback(
+    async (micro: number) => {
+      const { slot: s, ixs } = await ensureSlot();
+      return send("Depositing USDC", [...ixs, await depositIx(s, micro)], "Deposit confirmed");
+    },
+    [ensureSlot, depositIx, send],
+  );
+
+  const withdraw = useCallback(
+    async (micro: number) => {
+      const ix = await program.methods
+        .withdraw(slot, new BN(micro))
+        .accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA, vault: VAULT_PDA, userCollateral: userUsdc!, tokenProgram: TOKEN_PROGRAM_ID })
+        .instruction();
+      const ata = createAssociatedTokenAccountIdempotentInstruction(owner!, userUsdc!, owner!, USDC_MINT);
+      return send("Withdrawing USDC", [ata, ix], "Withdrawal confirmed");
+    },
+    [program, slot, owner, userUsdc, send],
+  );
+
+  /** Place an order, depositing `depositMicro` first in the same transaction if given. */
+  const placeOrder = useCallback(
+    async (side: Side, priceBps: number, qty: number, ioc: boolean, depositMicro = 0, label?: string) => {
+      const { slot: s, ixs } = await ensureSlot();
+      if (depositMicro > 0) ixs.push(await depositIx(s, depositMicro));
+      ixs.push(await orderIx(s, side, priceBps, qty, ioc));
+      const verb = side === "buy" ? "Long" : "Short";
+      return send(label ?? `${verb} ${qty.toLocaleString()} FEAR30`, ixs, label ? `${label}: done` : `${verb} order placed`);
+    },
+    [ensureSlot, depositIx, orderIx, send],
+  );
+
+  const cancel = useCallback(
+    async (orderId: number) => {
+      const ix = await program.methods.cancelOrder(slot, new BN(orderId)).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction();
+      return send(orderId === 0 ? "Cancelling all orders" : "Cancelling order", [ix], "Cancelled");
+    },
+    [program, slot, owner, send],
+  );
+
+  const closePosition = useCallback(async () => {
+    if (!snap?.perp || !snap.index || slot < 0) return;
+    const pos = snap.perp.traders[slot].position;
+    if (pos === 0) return;
+    const side: Side = pos > 0 ? "sell" : "buy";
+    const qty = Math.abs(pos);
+    const limit = sweepLimit(side, qty, snap.perp, snap.index.emaBps, 0.03);
+    if (limit === null) throw new Error("The book is empty on that side right now");
+    const cancelIx = await program.methods.cancelOrder(slot, new BN(0)).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction();
+    return send("Closing position", [cancelIx, await orderIx(slot, side, limit, qty, true)], "Position closed");
+  }, [snap, slot, program, owner, orderIx, send]);
+
+  /** Localnet only: mint test USDC and SOL to the connected wallet via Surfpool cheatcodes. */
+  const faucet = useCallback(async () => {
+    if (!IS_LOCAL || !owner) return;
+    const id = toast.push({ kind: "pending", title: "Getting test funds" });
+    try {
+      const call = async (method: string, params: unknown[]) => {
+        const r = await fetch(RPC_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+        const j = await r.json();
+        if (j.error) throw new Error(j.error.message);
+      };
+      await connection.confirmTransaction(await connection.requestAirdrop(owner, 2 * LAMPORTS_PER_SOL), "confirmed").catch(() => {});
+      await call("surfnet_setTokenAccount", [owner.toBase58(), USDC_MINT.toBase58(), { amount: 10_000 * 1e6 }]);
+      toast.update(id, { kind: "ok", title: "Added 10,000 test USDC and 2 SOL" });
+      await refresh();
+    } catch (e) {
+      toast.update(id, { kind: "error", title: "Faucet failed", detail: friendlyError(e) });
+    }
+  }, [owner, connection, toast, refresh]);
+
+  return { deposit, withdraw, placeOrder, cancel, closePosition, faucet, connected: !!owner };
+}

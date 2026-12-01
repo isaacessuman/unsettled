@@ -1,0 +1,235 @@
+"use client";
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useMarket } from "@/lib/store";
+import { sweepLimit, useActions } from "@/lib/actions";
+import { useWalletModal } from "./WalletModal";
+import { IS_LOCAL, LOT_MICRO_PER_BP } from "@/lib/config";
+import { concentration, fmtUsd, freeCollateral, hedgePlan, liquidationBps, notional, oiRoom } from "@/lib/math";
+import { Button, Card, Field, Num, Row, Segmented, Skeleton, Usd } from "./ui";
+import { ScenarioChart } from "./ScenarioChart";
+import { PositionCard } from "./PositionCard";
+
+const RANGES = [
+  { value: "full", label: "Full", pct: null },
+  { value: "50", label: "±50%", pct: 50 },
+  { value: "20", label: "±20%", pct: 20 },
+  { value: "10", label: "±10%", pct: 10 },
+  { value: "5", label: "±5%", pct: 5 },
+] as const;
+type RangeKey = (typeof RANGES)[number]["value"];
+
+const VENUES = ["Orca", "Raydium", "Meteora", "Other"] as const;
+
+export function HedgeFlow() {
+  const { snap, slot, usdc } = useMarket();
+  const { placeOrder, faucet, connected } = useActions();
+  const { open } = useWalletModal();
+  const [venue, setVenue] = useState<(typeof VENUES)[number]>("Orca");
+  const [lpStr, setLpStr] = useState("10000");
+  const [range, setRange] = useState<RangeKey>("10");
+  const [strength, setStrength] = useState(100);
+  const [bufferX, setBufferX] = useState(2);
+  const [busy, setBusy] = useState(false);
+
+  const perp = snap?.perp;
+  const idx = snap?.index;
+  const lpUsd = Math.max(0, Number(lpStr) || 0);
+  const rangePct = RANGES.find((r) => r.value === range)!.pct;
+
+  const calc = useMemo(() => {
+    if (!perp || !idx) return null;
+    const base = hedgePlan(lpUsd, rangePct, idx.emaBps, perp.imBps);
+    const target = Math.round((base.contracts * strength) / 100);
+    const existing = slot >= 0 ? perp.traders[slot] : null;
+    // An existing long already counts toward the hedge; only buy the gap.
+    const held = Math.max(0, existing?.position ?? 0);
+    let contracts = Math.max(0, target - held);
+    const room = oiRoom(perp, idx);
+    const posRoom = perp.maxPosition - Math.max(0, existing?.position ?? 0);
+    const capped = contracts > Math.min(room, posRoom);
+    contracts = Math.max(0, Math.min(contracts, room, posRoom));
+    const plan = { ...base, contracts: target, notionalUsd: notional(contracts, idx.emaBps) / 1e6, marginUsd: (notional(contracts, idx.emaBps) * perp.imBps) / 1e4 / 1e6 };
+
+    // Walk the book for an entry estimate.
+    let left = contracts, cost = 0, avail = 0;
+    for (const o of perp.asks) {
+      const q = Math.min(left, o.qty);
+      cost += q * o.priceBps;
+      avail += o.qty;
+      left -= q;
+      if (left <= 0) break;
+    }
+    const fillable = Math.min(contracts, avail);
+    const avgBps = fillable ? cost / fillable : idx.emaBps;
+    const limit = sweepLimit("buy", contracts, perp, idx.emaBps, 0.02);
+    const feeMicro = Math.ceil((notional(fillable, avgBps) * perp.takerFeeBps) / 1e4);
+    const gapMarginUsd = (notional(contracts, idx.emaBps) * perp.imBps) / 1e4 / 1e6;
+    const depositMicro = Math.ceil((gapMarginUsd * bufferX * 1e6) / 1e4) * 1e4 + feeMicro;
+    const free = existing ? freeCollateral(perp, existing, slot, idx.emaBps) : 0;
+    const needDeposit = Math.max(0, depositMicro - Math.max(0, free));
+    // Liquidation level after this trade.
+    const after = {
+      owner: "",
+      collateral: (existing?.collateral ?? 0) + needDeposit - feeMicro,
+      position: (existing?.position ?? 0) + fillable,
+      quote: (existing?.quote ?? 0) - Math.round(fillable * avgBps * LOT_MICRO_PER_BP),
+      fundingSnapshot: perp.cumFunding,
+      openBids: 0,
+      openAsks: 0,
+    };
+    const liq = liquidationBps(perp, after);
+    return { plan, buy: contracts, held, capped, fillable, avgBps, limit, feeMicro, needDeposit: contracts ? needDeposit : 0, liq, c: concentration(rangePct) };
+  }, [perp, idx, lpUsd, rangePct, strength, slot, bufferX]);
+
+  const short = (usdc ?? 0) < (calc?.needDeposit ?? 0);
+  const disabled = !calc || calc.buy === 0 || calc.limit === null || busy || !!snap?.stale;
+
+  const submit = async () => {
+    if (!calc || calc.limit === null) return;
+    setBusy(true);
+    try {
+      await placeOrder("buy", calc.limit, calc.buy, true, calc.needDeposit, calc.held ? "Topping up your hedge" : "Opening your LP hedge");
+    } catch {
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-[1400px] px-4 py-10 sm:px-6">
+      <div className="mb-8 max-w-2xl">
+        <p className="text-xs uppercase tracking-[0.12em] text-signal">Hedge my LP</p>
+        <h1 className="mt-2 text-4xl font-semibold tracking-tight">Protect your liquidity position from a volatility spike.</h1>
+        <p className="mt-3 leading-relaxed text-muted">
+          Tell us about your SOL-USDC position. We work out how much more it would lose if SOL gets wilder, and size a FEAR30 long that pays about the same.
+        </p>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+        {/* Inputs */}
+        <div className="space-y-5">
+          <Card title={<span><span className="num text-signal">1</span>&nbsp;&nbsp;Your position</span>}>
+            <div className="space-y-4 p-4">
+              <div>
+                <p className="mb-1.5 text-xs text-muted">Where is it?</p>
+                <Segmented size="sm" value={venue} onChange={setVenue} options={VENUES.map((v) => ({ value: v, label: v }))} />
+              </div>
+              <Field label="Position value" suffix="USD" inputMode="decimal" value={lpStr} onChange={(e) => setLpStr(e.target.value.replace(/[^0-9.]/g, ""))} />
+              <div className="flex gap-2">
+                {[1_000, 10_000, 50_000, 250_000].map((v) => (
+                  <button key={v} onClick={() => setLpStr(String(v))} className="num flex-1 rounded-lg border border-graphite py-1 text-xs text-muted hover:text-bone">
+                    ${v >= 1000 ? `${v / 1000}k` : v}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <p className="mb-1.5 flex justify-between text-xs text-muted">
+                  Price range
+                  <span className="num text-faint">{calc ? `${calc.c.toFixed(1)}× full-range risk` : ""}</span>
+                </p>
+                <Segmented size="sm" value={range} onChange={setRange} options={RANGES.map((r) => ({ value: r.value, label: r.label }))} />
+                <p className="mt-2 text-xs leading-relaxed text-faint">Tighter ranges earn more fees and lose more when SOL moves.</p>
+              </div>
+            </div>
+          </Card>
+
+          <Card title={<span><span className="num text-signal">2</span>&nbsp;&nbsp;How much to hedge</span>}>
+            <div className="space-y-4 p-4">
+              <div>
+                <p className="mb-1.5 flex justify-between text-xs text-muted">
+                  Hedge strength <span className="num text-bone">{strength}%</span>
+                </p>
+                <input type="range" min={25} max={150} step={5} value={strength} onChange={(e) => setStrength(+e.target.value)} className="w-full" aria-label="Hedge strength" />
+                <p className="mt-1 text-xs text-faint">100% offsets the first vol point of extra loss. Less is cheaper; more over-hedges.</p>
+              </div>
+              <div>
+                <p className="mb-1.5 flex justify-between text-xs text-muted">
+                  Safety buffer <span className="num text-bone">{bufferX}× margin</span>
+                </p>
+                <input type="range" min={1.2} max={4} step={0.1} value={bufferX} onChange={(e) => setBufferX(+e.target.value)} className="w-full" aria-label="Safety buffer" />
+                <p className="mt-1 text-xs text-faint">More collateral pushes your liquidation level further away if FEAR30 falls.</p>
+              </div>
+            </div>
+          </Card>
+        </div>
+
+        {/* Result */}
+        <div className="space-y-5">
+          <Card className="overflow-hidden">
+            {!calc ? (
+              <div className="space-y-3 p-6">
+                <Skeleton className="h-8 w-48" />
+                <Skeleton className="h-56 w-full" />
+              </div>
+            ) : (
+              <div className="grid gap-0 xl:grid-cols-[minmax(0,1fr)_320px]">
+                <div className="p-5 sm:p-6">
+                  <p className="text-xs uppercase tracking-[0.12em] text-faint">Your hedge</p>
+                  <p className="mt-2 text-3xl font-semibold tracking-tight">
+                    Long <Num value={calc.plan.contracts} dp={0} className="text-signal" /> FEAR30
+                  </p>
+                  <p className="mt-1 text-sm text-muted">
+                    Pays about <span className="num text-bone">{fmtUsd(calc.plan.contracts * 0.01)}</span> for every point FEAR30 rises. Your LP loses about{" "}
+                    <span className="num text-bone">{fmtUsd(calc.plan.lossPerPoint)}</span> per point.
+                  </p>
+                  <div className="mt-5">
+                    <ScenarioChart lpUsd={lpUsd} rangePct={rangePct} plan={calc.plan} />
+                  </div>
+                </div>
+                <div className="border-t border-graphite bg-raise/40 p-5 xl:border-l xl:border-t-0">
+                  <Row k="Expected 30-day vol cost of your LP" v={fmtUsd(calc.plan.expectedLoss, 0)} />
+                  <Row k="Today's FEAR30" v={<Num value={(idx?.emaBps ?? 0) / 100} />} />
+                  <Row k="Est. entry" v={<Num value={calc.avgBps / 100} />} />
+                  <Row k="Hedge size" v={<Usd usd={calc.plan.notionalUsd} />} />
+                  <Row k="Trading fee" v={<Usd micro={calc.feeMicro} />} tone="muted" />
+                  <Row k="Liquidation if FEAR30 falls to" v={calc.liq ? <Num value={calc.liq / 100} /> : "None"} tone={calc.liq ? "alert" : "muted"} />
+                  <div className="my-3 border-t border-graphite" />
+                  <Row k="Deposit now" v={<Usd micro={calc.needDeposit} />} />
+                  {calc.capped && <p className="mt-2 text-xs text-bone">Reduced to fit today&apos;s position and open-interest limits, which grow with ladder liquidity.</p>}
+                  {calc.held > 0 && (
+                    <p className="mt-2 text-xs text-signal">
+                      You already hold {calc.held.toLocaleString()} long{calc.buy === 0 ? ". You're fully hedged at this size." : `; this adds ${calc.buy.toLocaleString()} more.`}
+                    </p>
+                  )}
+                  {calc.buy > 0 && calc.fillable === 0 && <p className="mt-2 text-xs text-bone">No sellers on the book right now. Try again in a few seconds.</p>}
+                  {calc.buy > 0 && calc.fillable > 0 && calc.fillable < calc.buy && (
+                    <p className="mt-2 text-xs text-bone">Only {calc.fillable.toLocaleString()} contracts are offered right now; the rest won&apos;t fill.</p>
+                  )}
+                  {snap?.stale && <p className="mt-2 text-xs text-alert">FEAR30 hasn&apos;t updated for 30 minutes. New positions are paused until it does.</p>}
+
+                  <div className="mt-4">
+                    {!connected ? (
+                      <Button className="w-full" onClick={open}>Connect wallet</Button>
+                    ) : short && IS_LOCAL ? (
+                      <Button tone="bone" className="w-full" onClick={faucet}>Get test USDC first</Button>
+                    ) : (
+                      <Button className="w-full" disabled={disabled || short} onClick={submit}>
+                        {busy ? "Opening…" : short ? "Not enough USDC" : calc.held && calc.buy === 0 ? "Hedged" : `${calc.held ? "Top up hedge" : "Open hedge"} · ${fmtUsd(calc.needDeposit / 1e6)}`}
+                      </Button>
+                    )}
+                    <p className="mt-2 text-center text-[11px] text-faint">One transaction: opens your account, deposits, and buys.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <div className="grid gap-5 md:grid-cols-2">
+            <PositionCard compact />
+            <Card title="Good to know">
+              <ul className="space-y-2.5 p-4 text-[13px] leading-relaxed text-muted">
+                <li>This is an approximate hedge. FEAR30 tracks <span className="text-bone">expected</span> volatility; your LP loses to <span className="text-bone">actual</span> volatility. They usually move together.</li>
+                <li>Funding constantly pulls the perp toward the index. Longs pay it while the perp trades above FEAR30 and earn it while below.</li>
+                <li>If FEAR30 falls, your hedge loses a little while your LP earns calmer fees. Keep the buffer comfortable.</li>
+                <li>
+                  See how the number is made on <Link className="text-bone underline decoration-graphite underline-offset-2 hover:decoration-bone" href="/fear30">How FEAR30 works</Link>.
+                </li>
+              </ul>
+            </Card>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

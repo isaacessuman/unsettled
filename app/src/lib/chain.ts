@@ -1,0 +1,287 @@
+// Read-only chain access: decode Unsettled, pm-AMM and Pyth accounts and build
+// FEAR30 history + the trade tape from transaction logs.
+import { BorshCoder, type Idl } from "@anchor-lang/core";
+import { Connection, PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
+import idl from "./idl/unsettled.json";
+import { CONFIG_PDA, INDEX_PDA, INDEX_STALE_SECS, PERP_PDA, PYTH_SOL_USD, ladderPda } from "./config";
+import { impliedVol, poolD, poolValueMicro, YEAR_SECS, type PoolState } from "./math";
+
+export const coder = new BorshCoder(idl as Idl);
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const n = (x: any) => (typeof x === "number" ? x : Number(x.toString()));
+
+export type IndexState = {
+  fear30Bps: number;
+  emaBps: number;
+  spotMicro: number;
+  updatedTs: number;
+  ladderIds: number[];
+  ladderVolBps: number[];
+  laddersUsed: number;
+  strikesUsed: number;
+  updateCount: number;
+  depthMicro: number;
+};
+
+export type TraderState = {
+  owner: string;
+  collateral: number;
+  position: number;
+  quote: number;
+  fundingSnapshot: number;
+  openBids: number;
+  openAsks: number;
+};
+
+export type OrderState = { id: number; qty: number; priceBps: number; trader: number };
+
+export type PerpState = {
+  admin: string;
+  vault: string;
+  cumFunding: number;
+  lastFundingTs: number;
+  openInterest: number;
+  insurance: number;
+  protocolFees: number;
+  badDebt: number;
+  maxPosition: number;
+  maxOpenInterest: number;
+  lastTradeBps: number;
+  imBps: number;
+  mmBps: number;
+  takerFeeBps: number;
+  liqFeeBps: number;
+  oiDepthBps: number;
+  traderCount: number;
+  traders: TraderState[]; // all 48 slots, empty ones have owner = default
+  bids: OrderState[];
+  asks: OrderState[];
+};
+
+export type StrikeRow = {
+  index: number;
+  strikeMicro: number;
+  market: string;
+  pool: PoolState | null;
+  probBelow: number | null;
+  sigma: number | null;
+  valueMicro: number;
+};
+
+export type LadderState = {
+  id: number;
+  address: string;
+  expiryTs: number;
+  strikes: StrikeRow[];
+  settled: boolean;
+  settlePriceMicro: number;
+};
+
+function decodeIndex(data: Buffer): IndexState {
+  const x: any = coder.accounts.decode("FearIndex", data);
+  return {
+    fear30Bps: n(x.fear30_bps),
+    emaBps: n(x.fear30_ema_bps),
+    spotMicro: n(x.spot_micro),
+    updatedTs: n(x.updated_ts),
+    ladderIds: x.ladder_ids.map(n),
+    ladderVolBps: x.ladder_vol_bps.map(n),
+    laddersUsed: n(x.ladders_used),
+    strikesUsed: n(x.strikes_used),
+    updateCount: n(x.update_count),
+    depthMicro: n(x.depth_micro),
+  };
+}
+
+function decodePerp(data: Buffer): PerpState {
+  const x: any = coder.accounts.decode("Perp", data);
+  const orders = (os: any[]) =>
+    os.filter((o) => n(o.id) !== 0).map((o) => ({ id: n(o.id), qty: n(o.qty), priceBps: n(o.price_bps), trader: n(o.trader) }));
+  return {
+    admin: x.admin.toBase58(),
+    vault: x.vault.toBase58(),
+    cumFunding: n(x.cum_funding),
+    lastFundingTs: n(x.last_funding_ts),
+    openInterest: n(x.open_interest),
+    insurance: n(x.insurance),
+    protocolFees: n(x.protocol_fees),
+    badDebt: n(x.bad_debt),
+    maxPosition: n(x.max_position),
+    maxOpenInterest: n(x.max_open_interest),
+    lastTradeBps: n(x.last_trade_bps),
+    imBps: n(x.im_bps),
+    mmBps: n(x.mm_bps),
+    takerFeeBps: n(x.taker_fee_bps),
+    liqFeeBps: n(x.liq_fee_bps),
+    oiDepthBps: n(x.oi_depth_bps),
+    traderCount: n(x.trader_count),
+    traders: x.traders.map((t: any) => ({
+      owner: t.owner.toBase58(),
+      collateral: n(t.collateral),
+      position: n(t.position),
+      quote: n(t.quote),
+      fundingSnapshot: n(t.funding_snapshot),
+      openBids: n(t.open_bids),
+      openAsks: n(t.open_asks),
+    })),
+    bids: orders(x.bids).sort((a, b) => b.priceBps - a.priceBps || a.id - b.id),
+    asks: orders(x.asks).sort((a, b) => a.priceBps - b.priceBps || a.id - b.id),
+  };
+}
+
+// pm-AMM Market account offsets (see docs/DESIGN.md)
+function parsePool(data: Buffer): PoolState | null {
+  if (data.length < 379) return null;
+  const u128 = (o: number) => data.readBigUInt64LE(o) + (data.readBigUInt64LE(o + 8) << 64n);
+  return {
+    endTs: Number(data.readBigInt64LE(184)),
+    lZero: u128(192),
+    reserveYes: u128(208),
+    reserveNo: u128(224),
+    lastAccrualTs: Number(data.readBigInt64LE(240)),
+    resolved: data[312] !== 0,
+    winningSide: data[313],
+  };
+}
+
+function parsePyth(data: Buffer) {
+  const expo = data.readInt32LE(89);
+  return {
+    priceMicro: Number(data.readBigInt64LE(73)) * 10 ** (expo + 6),
+    publishTime: Number(data.readBigInt64LE(93)),
+  };
+}
+
+export type Snapshot = {
+  now: number;
+  index: IndexState | null;
+  perp: PerpState | null;
+  ladders: LadderState[];
+  spotMicro: number | null;
+  stale: boolean;
+};
+
+export async function fetchSnapshot(conn: Connection): Promise<Snapshot> {
+  const [cfgInfo, idxInfo, perpInfo, pyth, slot] = await Promise.all([
+    conn.getAccountInfo(CONFIG_PDA),
+    conn.getAccountInfo(INDEX_PDA),
+    conn.getAccountInfo(PERP_PDA),
+    conn.getAccountInfo(PYTH_SOL_USD),
+    conn.getSlot(),
+  ]);
+  const now = (await conn.getBlockTime(slot).catch(() => null)) ?? Math.floor(Date.now() / 1000);
+  const index = idxInfo ? decodeIndex(idxInfo.data) : null;
+  const perp = perpInfo ? decodePerp(perpInfo.data) : null;
+  const spotMicro = pyth ? parsePyth(pyth.data).priceMicro : index?.spotMicro ?? null;
+
+  let ladders: LadderState[] = [];
+  if (cfgInfo) {
+    const cfg: any = coder.accounts.decode("Config", cfgInfo.data);
+    const count = n(cfg.ladder_count);
+    const addrs = Array.from({ length: count }, (_, i) => ladderPda(i));
+    const infos = addrs.length ? await conn.getMultipleAccountsInfo(addrs) : [];
+    const raw = infos.map((info, i) => {
+      if (!info) return null;
+      const l: any = coder.accounts.decode("Ladder", info.data);
+      return { id: i, address: addrs[i].toBase58(), l };
+    });
+    const live = raw.filter(Boolean) as { id: number; address: string; l: any }[];
+    const marketKeys: PublicKey[] = [];
+    for (const { l } of live) for (let i = 0; i < l.strike_count; i++) marketKeys.push(l.markets[i]);
+    const pools = marketKeys.length ? await conn.getMultipleAccountsInfo(marketKeys) : [];
+    let k = 0;
+    ladders = live.map(({ id, address, l }) => {
+      const expiryTs = n(l.expiry_ts);
+      const tau = (expiryTs - now) / YEAR_SECS;
+      const strikes: StrikeRow[] = [];
+      for (let i = 0; i < l.strike_count; i++) {
+        const info = pools[k++];
+        const created = (l.created_mask & (1 << i)) !== 0;
+        const pool = created && info ? parsePool(info.data) : null;
+        const d = pool ? poolD(pool) : null;
+        const strikeMicro = n(l.strikes[i]);
+        strikes.push({
+          index: i,
+          strikeMicro,
+          market: l.markets[i].toBase58(),
+          pool,
+          probBelow: d === null ? null : cdfSafe(d),
+          sigma: d === null || !spotMicro ? null : impliedVol(d, strikeMicro, spotMicro, tau),
+          valueMicro: pool ? poolValueMicro(pool, now) : 0,
+        });
+      }
+      return { id, address, expiryTs, strikes, settled: l.settled, settlePriceMicro: n(l.settle_price) };
+    });
+  }
+
+  const stale = !index || index.updateCount === 0 || now - index.updatedTs > INDEX_STALE_SECS;
+  return { now, index, perp, ladders, spotMicro, stale };
+}
+
+function cdfSafe(d: number) {
+  const x = Math.abs(d) / Math.SQRT2, t = 1 / (1 + 0.3275911 * x);
+  const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return 0.5 * (1 + Math.sign(d) * erf);
+}
+
+// ----------------------------------------------------------- history -------
+
+export type IndexPoint = { time: number; fear30: number; ema: number; spot: number };
+export type Fill = { sig: string; time: number; side: "buy" | "sell"; qty: number; priceBps: number; trader: number };
+
+const FEAR_LOG = /FEAR30 (\d+) bps \(ema (\d+)\), spot (\d+)/;
+const FILL_LOG = /filled (\d+) rested (\d+) order (\d+) fee (\d+)/;
+
+/**
+ * Every update_index and every trade touches the index account, so one
+ * signature scan gives both the FEAR30 series and the tape.
+ */
+export async function fetchHistory(conn: Connection, takerFeeBps: number, until?: string, limit = 200) {
+  const sigs: ConfirmedSignatureInfo[] = await conn.getSignaturesForAddress(INDEX_PDA, { limit, until });
+  const ok = sigs.filter((s) => !s.err);
+  const points: IndexPoint[] = [];
+  const fills: Fill[] = [];
+  const chunks: ConfirmedSignatureInfo[][] = [];
+  for (let i = 0; i < ok.length; i += 25) chunks.push(ok.slice(i, i + 25));
+  for (const chunk of chunks) {
+    const txs = await Promise.all(
+      chunk.map((s) => conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }).catch(() => null)),
+    );
+    txs.forEach((tx, j) => {
+      if (!tx?.meta?.logMessages) return;
+      const time = tx.blockTime ?? chunk[j].blockTime ?? 0;
+      const logs = tx.meta.logMessages;
+      for (const line of logs) {
+        const m = FEAR_LOG.exec(line);
+        if (m) points.push({ time, fear30: +m[1], ema: +m[2], spot: +m[3] });
+      }
+      // Pair each place_order instruction with its "filled" log line, in order.
+      const msg = tx.transaction.message;
+      const keys = msg.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
+      const placeIxs = msg.compiledInstructions
+        .filter((ix) => keys.get(ix.programIdIndex)?.equals(new PublicKey(idl.address)))
+        .map((ix) => {
+          try {
+            return coder.instruction.decode(Buffer.from(ix.data));
+          } catch {
+            return null;
+          }
+        })
+        .filter((d): d is NonNullable<typeof d> => d?.name === "place_order");
+      const fillLines = logs.map((l) => FILL_LOG.exec(l)).filter(Boolean) as RegExpExecArray[];
+      fillLines.forEach((f, i) => {
+        const filled = +f[1];
+        const fee = +f[4];
+        const ix: any = placeIxs[i]?.data;
+        if (!filled || !ix || !takerFeeBps) return;
+        // fee = ceil(notional · fee_bps / 10_000); notional = qty · price · 100
+        const priceBps = Math.round((fee * 10_000) / takerFeeBps / (filled * 100));
+        fills.push({ sig: chunk[j].signature, time, side: "bid" in ix.side || "Bid" in ix.side ? "buy" : "sell", qty: filled, priceBps, trader: n(ix.slot) });
+      });
+    });
+  }
+  points.sort((a, b) => a.time - b.time);
+  fills.sort((a, b) => b.time - a.time);
+  return { points, fills, newest: ok[0]?.signature ?? until };
+}
