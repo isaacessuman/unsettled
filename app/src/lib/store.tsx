@@ -30,6 +30,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const [sol, setSol] = useState<number | null>(null);
   const newest = useRef<string | undefined>(undefined);
   const histBusy = useRef(false);
+  const oldest = useRef<string | undefined>(undefined);
+  const backfills = useRef(0);
   const feeBps = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -48,10 +50,21 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     histBusy.current = true;
     try {
       const first = newest.current === undefined;
-      const h = await fetchHistory(connection, feeBps.current, newest.current, first ? 300 : 100);
+      const h = await fetchHistory(connection, feeBps.current, newest.current, first ? 500 : 100);
       newest.current = h.newest;
+      if (first) {
+        oldest.current = h.full ? h.oldest : undefined;
+      }
       if (h.points.length) setHistory((prev) => mergePoints(prev, h.points));
-      if (h.fills.length) setFills((prev) => [...h.fills, ...prev].slice(0, 80));
+      if (h.fills.length) setFills((prev) => mergeFills(prev, h.fills));
+      // Backfill older pages a few at a time so longer candle intervals have data.
+      if (!first && oldest.current && backfills.current < 8) {
+        backfills.current++;
+        const o = await fetchHistory(connection, feeBps.current, undefined, 500, oldest.current);
+        oldest.current = o.full ? o.oldest : undefined;
+        if (o.points.length) setHistory((prev) => mergePoints(prev, o.points));
+        if (o.fills.length) setFills((prev) => mergeFills(prev, o.fills));
+      }
     } catch {
       // History is decoration; the snapshot is what matters.
     } finally {
@@ -113,7 +126,13 @@ function mergePoints(prev: IndexPoint[], next: IndexPoint[]) {
   const byTime = new Map<number, IndexPoint>();
   for (const p of prev) byTime.set(p.time, p);
   for (const p of next) byTime.set(p.time, p);
-  return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-2000);
+  return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-6000);
+}
+
+function mergeFills(prev: Fill[], next: Fill[]) {
+  const seen = new Set(prev.map((f) => `${f.sig}-${f.trader}-${f.qty}-${f.priceBps}`));
+  const add = next.filter((f) => !seen.has(`${f.sig}-${f.trader}-${f.qty}-${f.priceBps}`));
+  return [...prev, ...add].sort((a, b) => b.time - a.time).slice(0, 3000);
 }
 
 export function useMarket() {

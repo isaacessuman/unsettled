@@ -74,10 +74,12 @@ input[type="range"] {
   accent-color: var(--color-signal);
 }
 
+@layer base {
 :focus-visible {
   outline: 2px solid var(--color-signal);
   outline-offset: 2px;
   border-radius: 6px;
+}
 }
 
 @media (prefers-reduced-motion: reduce) {

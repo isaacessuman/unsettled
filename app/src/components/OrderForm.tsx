@@ -4,8 +4,12 @@ import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions, type Side } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
 import { BPS, IS_LOCAL, LOT_MICRO_PER_BP, ORDER_BAND_BPS } from "@/lib/config";
-import { freeCollateral, initialMargin, liquidationBps, notional } from "@/lib/math";
-import { Button, Card, Field, Num, Row, Segmented, Usd } from "./ui";
+import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiRoom } from "@/lib/math";
+import { Button, Num, Usd } from "./ui";
+import { Tooltip } from "./Tooltip";
+
+const PCTS = [0, 25, 50, 75, 100];
+const fmtPos = (n: number) => (n > 0 ? `+${n.toLocaleString()}` : n.toLocaleString());
 
 export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: number } | null }) {
   const { snap, slot, usdc } = useMarket();
@@ -13,8 +17,11 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   const { open } = useWalletModal();
   const [side, setSide] = useState<Side>("buy");
   const [type, setType] = useState<"market" | "limit">("market");
-  const [qtyStr, setQtyStr] = useState("100");
+  const [unit, setUnit] = useState<"contracts" | "usd">("contracts");
+  const [sizeStr, setSizeStr] = useState("100");
   const [pxStr, setPxStr] = useState("");
+  const [reduceOnly, setReduceOnly] = useState(false);
+  const [postOnly, setPostOnly] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Clicking a book level fills the limit price (adjust state during render).
@@ -29,34 +36,81 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
 
   const perp = snap?.perp;
   const idx = snap?.index;
-  const qty = Math.max(0, Math.floor(Number(qtyStr) || 0));
+  const ix = idx?.emaBps ?? 0;
+  const me = perp && slot >= 0 ? perp.traders[slot] : null;
+  const pos = me?.position ?? 0;
+  const reducing = pos !== 0 && (side === "buy" ? pos < 0 : pos > 0);
+
+  // Size in contracts from whichever unit the user types in.
+  const refForUnit = type === "limit" && +pxStr > 0 ? Math.round(+pxStr * 100) : ix;
+  const rawSize = Number(sizeStr) || 0;
+  let qty = Math.max(0, Math.floor(unit === "contracts" ? rawSize : refForUnit > 0 ? (rawSize * 1e6) / (refForUnit * LOT_MICRO_PER_BP) : 0));
+  if (reduceOnly) qty = reducing ? Math.min(qty, Math.abs(pos)) : 0;
+
+  /** Most contracts this side can take: closing the position plus what account and wallet USDC can margin. */
+  const maxQty = useMemo(() => {
+    if (!perp || !ix) return 0;
+    if (reduceOnly) return reducing ? Math.abs(pos) : 0;
+    const free = (me ? Math.max(0, freeCollateral(perp, me, slot, ix)) : 0) + (usdc ?? 0) * 0.97;
+    const perContract = (notional(1, ix) * perp.imBps) / BPS + (notional(1, ix) * perp.takerFeeBps) / BPS;
+    const opening = Math.floor(free / perContract);
+    const room = side === "buy" ? oiRoom(perp, { depthMicro: idx!.depthMicro, emaBps: ix }) + (reducing ? 0 : 0) : Infinity;
+    const cap = Math.max(0, perp.maxPosition - (reducing ? 0 : Math.abs(pos)));
+    return (reducing ? Math.abs(pos) : 0) + Math.max(0, Math.min(opening, cap, room));
+  }, [perp, ix, me, slot, usdc, side, reducing, pos, reduceOnly, idx]);
+
+  const pct = maxQty > 0 ? Math.min(100, Math.round((qty / maxQty) * 100)) : 0;
+  const setFromPct = (p: number) => {
+    const q = Math.floor((maxQty * p) / 100);
+    setSizeStr(unit === "contracts" ? String(q) : ((q * ix * LOT_MICRO_PER_BP) / 1e6).toFixed(2));
+  };
+
+  const bestAsk = perp?.asks[0]?.priceBps;
+  const bestBid = perp?.bids[0]?.priceBps;
 
   const q = useMemo(() => {
     if (!perp || !idx) return null;
-    const ix = idx.emaBps;
-    const limit = type === "market" ? sweepLimit(side, qty, perp, ix, 0.01) : Math.round(Number(pxStr) * 100);
+    const limit = type === "market" ? sweepLimit(side, qty, perp, ix, 0.01) : Math.round(Number(pxStr) * 100) || null;
     const band = Math.floor((ix * ORDER_BAND_BPS) / BPS);
     const inBand = limit !== null && limit > ix - band && limit < ix + band;
-    const refPx = limit ?? ix;
-    const me = slot >= 0 ? perp.traders[slot] : null;
+    // Average fill price for market orders, walking the book.
+    let avg: number | null = null;
+    if (type === "market") {
+      const book = side === "buy" ? perp.asks : perp.bids;
+      let left = qty;
+      let cost = 0;
+      for (const o of book) {
+        const take = Math.min(left, o.qty);
+        cost += take * o.priceBps;
+        left -= take;
+        if (!left) break;
+      }
+      avg = qty - left > 0 ? cost / (qty - left) : null;
+    }
+    const refPx = avg ?? limit ?? ix;
     const base = me ?? { owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0 };
     const signed = side === "buy" ? qty : -qty;
-    // Margin as if the whole order filled at refPx.
     const after = { ...base, position: base.position + signed, quote: base.quote - Math.round(signed * refPx * LOT_MICRO_PER_BP) };
+    const crosses = limit !== null && (side === "buy" ? bestAsk !== undefined && limit >= bestAsk : bestBid !== undefined && limit <= bestBid);
+    const takerNow = type === "market" || crosses;
     const feeMicro = Math.ceil((notional(qty, refPx) * perp.takerFeeBps) / BPS);
     const imAfter = initialMargin(perp, after, slot, ix);
     const freeNow = me ? freeCollateral(perp, me, slot, ix) : 0;
     const imNow = me ? initialMargin(perp, me, slot, ix) : 0;
-    const needed = Math.max(0, imAfter - imNow - freeNow) + (type === "market" ? feeMicro : 0);
+    const needed = Math.max(0, imAfter - imNow - freeNow) + (takerNow ? feeMicro : 0);
     const deposit = needed > 0 ? Math.ceil((needed * 1.1) / 1e4) * 1e4 : 0;
-    const liq = liquidationBps(perp, { ...after, collateral: after.collateral + deposit - feeMicro });
-    const reduces = base.position !== 0 && Math.sign(signed) !== Math.sign(base.position) && qty <= Math.abs(base.position);
-    return { limit, inBand, notionalMicro: notional(qty, refPx), feeMicro, imAfter, deposit, liq, reduces };
-  }, [perp, idx, side, type, qty, pxStr, slot]);
+    const collAfter = after.collateral + deposit - (takerNow ? feeMicro : 0);
+    const liq = liquidationBps(perp, { ...after, collateral: collAfter });
+    const eqAfter = equity(perp, { ...after, collateral: collAfter }, ix);
+    const lev = eqAfter > 0 ? notional(Math.abs(after.position), ix) / eqAfter : 0;
+    const slip = avg !== null && ix ? ((avg - (side === "buy" ? (bestAsk ?? avg) : (bestBid ?? avg))) / avg) * 100 : 0;
+    return { limit, avg, inBand, crosses, takerNow, notionalMicro: notional(qty, refPx), feeMicro, imAfter, deposit, liq, lev, slip, posAfter: after.position };
+  }, [perp, idx, ix, side, type, qty, pxStr, slot, me, bestAsk, bestBid]);
 
   const stale = !!snap?.stale;
   const short = q ? (usdc ?? 0) < q.deposit : false;
-  const blocked = !q || qty <= 0 || q.limit === null || !q.inBand || busy || (stale && !q.reduces);
+  const postBlocked = type === "limit" && postOnly && !!q?.crosses;
+  const blocked = !q || qty <= 0 || q.limit === null || !q.inBand || busy || (stale && !reducing) || postBlocked;
 
   const submit = async () => {
     if (!q || q.limit === null) return;
@@ -71,58 +125,210 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
 
   const verb = side === "buy" ? "Long" : "Short";
   return (
-    <Card title="Place order">
-      <div className="space-y-4 p-4">
-        <Segmented
-          value={side}
-          onChange={setSide}
-          options={[
-            { value: "buy", label: "Long", tone: "signal" },
-            { value: "sell", label: "Short", tone: "alert" },
-          ]}
-        />
-        <Segmented size="sm" value={type} onChange={setType} options={[{ value: "market", label: "Market" }, { value: "limit", label: "Limit" }]} />
-        {type === "limit" && (
-          <Field label="Price (FEAR30)" suffix="vol pts" inputMode="decimal" placeholder={idx ? (idx.emaBps / 100).toFixed(2) : ""} value={pxStr} onChange={(e) => setPxStr(e.target.value.replace(/[^0-9.]/g, ""))} />
-        )}
-        <Field
-          label="Size"
-          suffix="contracts"
-          inputMode="numeric"
-          value={qtyStr}
-          onChange={(e) => setQtyStr(e.target.value.replace(/[^0-9]/g, ""))}
-          right={<span className="num text-faint">= {q ? <Usd micro={q.notionalMicro} dp={2} /> : "—"}</span>}
-        />
-        <div className="flex gap-2">
-          {[50, 100, 500, 1000].map((v) => (
-            <button key={v} onClick={() => setQtyStr(String(v))} className="num flex-1 rounded-lg border border-graphite py-1 text-xs text-muted hover:text-bone">
-              {v}
-            </button>
-          ))}
+    <div className="flex flex-col">
+      {/* Side */}
+      <div className="grid grid-cols-2 gap-1 p-2">
+        {(["buy", "sell"] as const).map((s) => (
+          <button
+            key={s}
+            onClick={() => setSide(s)}
+            aria-pressed={side === s}
+            className={`rounded-lg py-2 text-[13px] font-semibold transition ${
+              side === s ? (s === "buy" ? "bg-signal text-ink" : "bg-alert text-ink") : "bg-raise/60 text-muted hover:text-bone"
+            }`}
+          >
+            {s === "buy" ? "Long" : "Short"}
+          </button>
+        ))}
+      </div>
+
+      {/* Type */}
+      <div className="flex items-center gap-4 border-b border-graphite px-3 text-[12.5px]">
+        {(["market", "limit"] as const).map((t) => (
+          <button key={t} onClick={() => setType(t)} aria-pressed={type === t} className={`relative py-2 font-medium ${type === t ? "text-bone" : "text-faint hover:text-muted"}`}>
+            {t === "market" ? "Market" : "Limit"}
+            {type === t && <span className="absolute inset-x-0 -bottom-px h-px bg-bone" />}
+          </button>
+        ))}
+        <span className="ml-auto flex items-center gap-1 rounded-md bg-raise px-1.5 py-0.5 text-[10.5px] text-muted">
+          Up to {perp ? Math.round(BPS / perp.imBps) : 3}×
+          <Tooltip text="Initial margin is a third of position value. Margin uses the smoothed FEAR30, not the raw reading." />
+        </span>
+      </div>
+
+      <div className="space-y-3 p-3">
+        <div className="flex items-center justify-between text-[11.5px]">
+          <span className="text-faint">Available</span>
+          <span className="num text-muted">
+            <Usd micro={(me && perp ? Math.max(0, freeCollateral(perp, me, slot, ix)) : 0) + (usdc ?? 0)} />
+            {me && perp && (usdc ?? 0) > 0 && <span className="text-faint"> incl. wallet</span>}
+          </span>
         </div>
 
-        <div className="rounded-xl border border-graphite bg-ink/60 px-3 py-2">
-          <Row k={type === "market" ? "Worst price" : "Limit"} v={q?.limit ? <Num value={q.limit / 100} /> : "—"} />
-          <Row k="Margin required" hint="Initial margin is a third of position value (3× leverage), plus any loss your open orders would lock in at today's index." v={<Usd micro={q?.imAfter} />} />
-          <Row k={type === "market" ? "Fee" : "Fee if it fills now"} v={<Usd micro={q?.feeMicro} />} tone="muted" />
-          <Row k="Liquidation at" hint="Smoothed FEAR30 level where your equity hits maintenance margin (20% of position value)." v={q?.liq ? <Num value={q.liq / 100} /> : "None"} tone={q?.liq ? "alert" : "muted"} />
-          {q && q.deposit > 0 && <Row k="Deposit from wallet" v={<Usd micro={q.deposit} />} tone="signal" />}
+        {type === "limit" && (
+          <Input
+            label="Price"
+            value={pxStr}
+            onChange={(v) => setPxStr(v.replace(/[^0-9.]/g, ""))}
+            placeholder={(ix / 100).toFixed(2)}
+            right={
+              <span className="flex gap-1">
+                {[
+                  { k: "Mid", v: bestBid !== undefined && bestAsk !== undefined ? (bestBid + bestAsk) / 2 : ix },
+                  { k: side === "buy" ? "Bid" : "Ask", v: side === "buy" ? bestBid : bestAsk },
+                ].map((b) => (
+                  <button key={b.k} disabled={b.v === undefined} onClick={() => b.v !== undefined && setPxStr((b.v / 100).toFixed(2))} className="rounded bg-raise px-1.5 py-0.5 text-[10.5px] text-muted hover:text-bone">
+                    {b.k}
+                  </button>
+                ))}
+              </span>
+            }
+          />
+        )}
+
+        <Input
+          label="Size"
+          value={sizeStr}
+          onChange={(v) => setSizeStr(v.replace(unit === "contracts" ? /[^0-9]/g : /[^0-9.]/g, ""))}
+          right={
+            <button
+              onClick={() => {
+                const next = unit === "contracts" ? "usd" : "contracts";
+                setSizeStr(next === "usd" ? ((qty * refForUnit * LOT_MICRO_PER_BP) / 1e6).toFixed(2) : String(qty));
+                setUnit(next);
+              }}
+              className="flex items-center gap-1 rounded bg-raise px-1.5 py-0.5 text-[10.5px] text-muted hover:text-bone"
+              title="Switch unit"
+            >
+              {unit === "contracts" ? "Contracts" : "USD"}
+              <svg viewBox="0 0 10 10" className="size-2" aria-hidden="true"><path d="M2 4l3-3 3 3M2 6l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.2" /></svg>
+            </button>
+          }
+          sub={unit === "contracts" ? (q ? `≈ $${(q.notionalMicro / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "") : `= ${qty.toLocaleString()} contracts`}
+        />
+
+        {/* Size slider */}
+        <div className="pt-1">
+          <div className="relative h-5">
+            <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-graphite" />
+            <div className={`absolute left-0 top-1/2 h-1 -translate-y-1/2 rounded-full ${side === "buy" ? "bg-signal" : "bg-alert"}`} style={{ width: `${pct}%` }} />
+            {PCTS.map((p) => (
+              <span key={p} className={`absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border ${pct >= p ? (side === "buy" ? "border-signal bg-signal" : "border-alert bg-alert") : "border-faint bg-panel"}`} style={{ left: `${p}%` }} />
+            ))}
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={pct}
+              onChange={(e) => setFromPct(+e.target.value)}
+              aria-label="Size as share of maximum"
+              className="absolute inset-0 w-full cursor-pointer opacity-0"
+              disabled={maxQty === 0}
+            />
+          </div>
+          <div className="mt-1 flex justify-between text-[10.5px]">
+            {PCTS.map((p) => (
+              <button key={p} onClick={() => setFromPct(p)} className={`num ${pct === p ? "text-bone" : "text-faint hover:text-muted"}`} disabled={maxQty === 0}>
+                {p}%
+              </button>
+            ))}
+          </div>
         </div>
-        {q && q.limit !== null && !q.inBand && <p className="text-xs text-alert">Price must be within 50% of FEAR30.</p>}
-        {q && q.limit === null && type === "market" && <p className="text-xs text-bone">No {side === "buy" ? "sellers" : "buyers"} on the book right now. Try a limit order.</p>}
-        {stale && <p className="text-xs text-alert">FEAR30 is stale. Only orders that reduce your position are allowed.</p>}
+
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px]">
+          <Check on={reduceOnly} onChange={setReduceOnly} hint="Only shrinks your current position, never flips it.">Reduce only</Check>
+          {type === "limit" && <Check on={postOnly} onChange={setPostOnly} hint="Only rests on the book as a maker. Blocked if it would fill right away.">Post only</Check>}
+        </div>
 
         {!connected ? (
           <Button className="w-full" onClick={open}>Connect wallet</Button>
         ) : short && IS_LOCAL ? (
           <Button tone="bone" className="w-full" onClick={faucet}>Get test USDC</Button>
         ) : (
-          <Button tone={side === "buy" ? "signal" : "alert"} className="w-full" disabled={blocked || short} onClick={submit}>
-            {busy ? "Sending…" : short ? "Not enough USDC" : `${verb} ${qty.toLocaleString()} FEAR30`}
+          <Button tone={side === "buy" ? "signal" : "alert"} className="w-full py-2.5" disabled={blocked || short} onClick={submit}>
+            {busy ? "Confirm in wallet…" : short ? "Not enough USDC" : reduceOnly && !reducing ? "No position to reduce" : `${type === "market" ? "Market" : "Limit"} ${verb} ${qty.toLocaleString()}`}
           </Button>
         )}
-        <p className="text-center text-[11px] text-faint">1 contract = $0.01 per FEAR30 point · up to 3× leverage</p>
+
+        {q && q.limit !== null && !q.inBand && <p className="text-[11.5px] text-alert">Price must be within 50% of FEAR30.</p>}
+        {q && q.limit === null && type === "market" && qty > 0 && <p className="text-[11.5px] text-bone">No {side === "buy" ? "sellers" : "buyers"} on the book right now. Try a limit order.</p>}
+        {postBlocked && <p className="text-[11.5px] text-alert">This price would fill right away. Move it behind the {side === "buy" ? "best ask" : "best bid"} or turn off Post only.</p>}
+        {stale && <p className="text-[11.5px] text-alert">FEAR30 is stale. Only orders that reduce your position are allowed.</p>}
+
+        <dl className="space-y-1 border-t border-graphite pt-2.5 text-[12px]">
+          {type === "market" ? (
+            <Line k="Est. fill price" v={q?.avg ? <Num value={q.avg / 100} /> : "—"} sub={q && q.slip > 0.005 ? `${q.slip.toFixed(2)}% impact` : undefined} />
+          ) : (
+            <Line k={q?.crosses ? "Fills now up to" : "Rests at"} v={q?.limit ? <Num value={q.limit / 100} /> : "—"} />
+          )}
+          {connected && q && qty > 0 && (
+            <Line
+              k="Position"
+              v={
+                <span className="num">
+                  <span className="text-faint">{fmtPos(pos)} →</span> <span className={q.posAfter > 0 ? "text-signal" : q.posAfter < 0 ? "text-alert" : "text-bone"}>{fmtPos(q.posAfter)}</span>
+                </span>
+              }
+            />
+          )}
+          <Line k="Order value" v={<Usd micro={q?.notionalMicro} />} />
+          <Line k="Margin required" hint="A third of position value (3×), plus any loss your open orders would lock in at today's index." v={<Usd micro={q?.imAfter} />} />
+          <Line k="Leverage after" v={q ? <span className="num">{q.lev.toFixed(2)}×</span> : "—"} />
+          <Line k="Liquidation price" hint="Smoothed FEAR30 level where your equity hits maintenance margin (20% of position value)." v={q?.liq ? <Num value={q.liq / 100} className="text-alert" /> : <span className="text-faint">None</span>} />
+          <Line k={q?.takerNow ? "Fee (0.10%)" : "Fee"} v={q?.takerNow ? <Usd micro={q.feeMicro} /> : <span className="text-faint">$0.00 as maker</span>} />
+          {q && q.deposit > 0 && <Line k="Deposits from wallet" v={<Usd micro={q.deposit} className="text-signal" />} hint="Added to your account in the same transaction as the order." />}
+        </dl>
       </div>
-    </Card>
+    </div>
+  );
+}
+
+function Input({ label, value, onChange, placeholder, right, sub }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; right?: React.ReactNode; sub?: string }) {
+  return (
+    <label className="block">
+      <span className="flex items-center rounded-lg border border-graphite bg-ink px-2.5 focus-within:border-bone/40">
+        <span className="w-12 shrink-0 text-[11.5px] text-faint">{label}</span>
+        <input
+          suppressHydrationWarning
+          inputMode="decimal"
+          value={value}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+          className="num w-full min-w-0 bg-transparent py-2 text-right text-[14px] text-bone outline-none placeholder:text-faint"
+        />
+        <span className="ml-2 shrink-0">{right}</span>
+      </span>
+      {sub && <span className="num mt-1 block text-right text-[10.5px] text-faint">{sub}</span>}
+    </label>
+  );
+}
+
+function Check({ on, onChange, children, hint }: { on: boolean; onChange: (v: boolean) => void; children: React.ReactNode; hint?: string }) {
+  return (
+    <span className="flex items-center gap-1">
+      <button role="checkbox" aria-checked={on} onClick={() => onChange(!on)} className="flex items-center gap-1.5 text-muted hover:text-bone">
+        <span className={`grid size-3.5 place-items-center rounded-[4px] border ${on ? "border-signal bg-signal" : "border-faint"}`}>
+          {on && <svg viewBox="0 0 10 10" className="size-2.5 text-ink" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>}
+        </span>
+        {children}
+      </button>
+      {hint && <Tooltip text={hint} />}
+    </span>
+  );
+}
+
+function Line({ k, v, hint, sub }: { k: string; v: React.ReactNode; hint?: string; sub?: string }) {
+  return (
+    <div className="flex items-center justify-between">
+      <dt className="flex items-center gap-1 text-faint">
+        {k}
+        {hint && <Tooltip text={hint} />}
+      </dt>
+      <dd className="num text-bone/90">
+        {sub && <span className="mr-1.5 text-[10.5px] text-faint">{sub}</span>}
+        {v}
+      </dd>
+    </div>
   );
 }

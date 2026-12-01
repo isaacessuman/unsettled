@@ -282,8 +282,8 @@ export function parseTx(tx: Tx, sig: string, takerFeeBps: number, fallbackTime =
  * signature scan gives both the FEAR30 series and the tape. Transactions are
  * fetched in JSON-RPC batches; RPCs that refuse batches fall back to one by one.
  */
-export async function fetchHistory(conn: Connection, takerFeeBps: number, until?: string, limit = 200) {
-  const sigs: ConfirmedSignatureInfo[] = await conn.getSignaturesForAddress(INDEX_PDA, { limit, until });
+export async function fetchHistory(conn: Connection, takerFeeBps: number, until?: string, limit = 200, before?: string) {
+  const sigs: ConfirmedSignatureInfo[] = await conn.getSignaturesForAddress(INDEX_PDA, { limit, until, before });
   const ok = sigs.filter((s) => !s.err);
   const points: IndexPoint[] = [];
   const fills: Fill[] = [];
@@ -304,5 +304,5 @@ export async function fetchHistory(conn: Connection, takerFeeBps: number, until?
   }
   points.sort((a, b) => a.time - b.time);
   fills.sort((a, b) => b.time - a.time);
-  return { points, fills, newest: ok[0]?.signature ?? until };
+  return { points, fills, newest: ok[0]?.signature ?? until, oldest: sigs.at(-1)?.signature, full: sigs.length === limit };
 }

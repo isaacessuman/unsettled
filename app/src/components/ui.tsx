@@ -101,7 +101,7 @@ export function Field({ label, suffix, right, ...rest }: React.InputHTMLAttribut
         {right}
       </span>
       <span className="flex items-center rounded-xl border border-graphite bg-ink px-3 focus-within:border-bone/40">
-        <input {...rest} className="num w-full bg-transparent py-2.5 text-[15px] text-bone outline-none placeholder:text-faint" />
+        <input suppressHydrationWarning {...rest} className="num w-full bg-transparent py-2.5 text-[15px] text-bone outline-none placeholder:text-faint" />
         {suffix && <span className="ml-2 shrink-0 text-xs text-muted">{suffix}</span>}
       </span>
     </label>

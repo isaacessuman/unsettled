@@ -214,12 +214,17 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- keep ---
-  console.log(`keeper running every ${TICK}s (Ctrl-C to stop)`);
+  // Ladder pools are only re-priced by trades and nobody arbitrages them on a fork,
+  // so keep SOL near where the newest ladder was struck (spot = lowest strike / 0.8).
+  const newest = await program.account.ladder.fetch(ladders.at(-1));
+  const homeSpot = Number(newest.strikes[0]) / 0.8;
+  console.log(`keeper running every ${TICK}s around SOL $${(homeSpot / 1e6).toFixed(2)} (Ctrl-C to stop)`);
   for (;;) {
     try {
-      // Gentle random walk with occasional jolts so FEAR30 has something to read.
-      const jolt = Math.random() < 0.08 ? (Math.random() - 0.5) * 0.06 : 0;
-      spotMicro *= Math.exp((Math.random() - 0.5) * 0.004 + jolt);
+      // Gentle mean-reverting walk with occasional jolts so FEAR30 has something to read.
+      const jolt = Math.random() < 0.06 ? (Math.random() - 0.5) * 0.03 : 0;
+      const pull = 0.12 * Math.log(homeSpot / spotMicro);
+      spotMicro *= Math.exp((Math.random() - 0.5) * 0.004 + jolt + pull);
       const idx = await crank();
       await quote(idx.fear30EmaBps);
       if (Math.random() < 0.6) {
