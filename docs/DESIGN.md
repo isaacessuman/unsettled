@@ -147,6 +147,7 @@ The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range consta
 
 - [ ] Public GitHub repo (MIT), crediting pm-AMM, Pyth, Anchor/Pinocchio
 - [ ] Live mainnet demo URL
+- [ ] Add the live domain to Turnkey's allowed origins (dashboard → Authentication → Auth Proxy), or email/passkey login fails there
 - [ ] Pitch video ≤ 3 min; technical video ≤ 5 min
 - [ ] Sponsor track: Best use of the pm-AMM by PREDICT; credit OrbitFlare
 - [ ] Teammates invited by username
@@ -328,7 +329,8 @@ normal wallet-adapter, so every flow (trade, TP/SL, deposit, withdraw, Resolve) 
 unchanged, and transactions go through the gasless sponsor, so email users never need SOL.
 Withdraw only adds the "create USDC account" instruction when that account is missing, to
 keep it gasless. Configured in the Turnkey dashboard: Auth Proxy on, allowed origin
-`http://localhost:3030` (add the real domain before launch), 6-digit email codes, passkeys.
+`http://localhost:3030` (add the real domain before launch), 6-digit email codes, passkeys,
+1-day sessions.
 IDs go in `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`.
 Not done: a policy limiting email wallets to Unsettled transactions. Each user is the root
 of their own sub-organisation and Turnkey policies don't bind root users, so it would need
