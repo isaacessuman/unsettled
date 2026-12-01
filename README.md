@@ -14,5 +14,12 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 ```bash
 ./scripts/surfnet.sh     # mainnet fork on localhost:8899 (pm-AMM + Pyth available)
 anchor build
-cargo test
+cargo test               # LiteSVM tests against the real mainnet pm-AMM + Metaplex bytecode
+
+# full flow on the fork: deploy, build a ladder around live SOL, time-travel, settle from Pyth
+solana program deploy -u localhost --program-id target/deploy/unsettled-keypair.json target/deploy/unsettled.so
+cd scripts && pnpm install && KEYPAIR=/path/to/localnet-only.json pnpm e2e:surfnet
 ```
+
+Test fixtures in `tests/fixtures/` are dumped from mainnet:
+`solana program dump -u m GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y tests/fixtures/pm_amm.so` (and Metaplex `metaqbx…`).

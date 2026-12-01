@@ -177,3 +177,28 @@ No server, no keeper key that can mis-resolve.
 
 pm-AMM interface: `idls/pm_amm.json` (from `@pm-amm/sdk` 0.2.0; the on-chain
 metadata copy is corrupt). `resolve_market` takes `signer` + `market` and a `Side`.
+
+## Build log: ladder + resolver (Dec 1)
+
+Implemented: `initialize_config`, `create_ladder`, `create_ladder_market` (CPI to
+pm-AMM `initialize_market`, PDA wallet signs and pays), `resolve_ladder_market`
+(permissionless; reads Pyth PriceUpdateV2, CPI `resolve_market` signed by the PDA).
+
+Facts learned from running against mainnet bytecode:
+- pm-AMM stores `winning_side` as 1 = YES, 2 = NO (0 = unresolved).
+- Rent per ladder market (market + 2 mints + vault + 2 Metaplex metadata): 0.034 SOL,
+  paid by the wallet PDA. A 5-strike ladder ≈ 0.17 SOL.
+- Program binary is 225 KB → ~1.6 SOL deploy rent (refundable on close). Deploy with
+  `--max-len` equal to the binary size; consider trimming before mainnet.
+- Pyth SOL/USD sponsored feed `7UVimf…` is a PriceUpdateV2 (Full verification), so a
+  keeper can settle with it directly when it updates inside the window; otherwise
+  post a fresh update from Hermes.
+
+Settlement rule: the first valid resolve fixes one price for the whole ladder, from a
+Full-verified update published in [expiry, expiry+120s]; after expiry+1h any update
+published after expiry is accepted. Known limitation: inside the 120 s window the first
+resolver can choose among several published prices (≤ 2 min of optionality).
+
+Tests: 8 passing (2 unit, 6 LiteSVM incl. "nobody, not even admin, can resolve a ladder
+market directly in pm-AMM"). Surfpool e2e: 4-strike ladder around live $73.28, settled
+at $69.62 by a fresh keeper key, all four sides correct.

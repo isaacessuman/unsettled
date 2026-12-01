@@ -1,0 +1,12 @@
+{
+  "name": "unsettled-scripts",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "e2e:surfnet": "node e2e-surfnet.cjs"
+  },
+  "dependencies": {
+    "@anchor-lang/core": "^1.0.0",
+    "@solana/web3.js": "^1.98.0"
+  }
+}
