@@ -30,3 +30,19 @@ pub const MAX_CONF_DIVISOR: u64 = 50;
 pub const MAX_STRIKE_MICRO: u64 = 1_000_000 * 1_000_000;
 /// Ladders expire at most a year out.
 pub const MAX_EXPIRY_SECS: i64 = 366 * 86_400;
+
+#[constant]
+pub const INDEX_SEED: &[u8] = b"index";
+/// Strikes between 50% and 98% of spot feed the index (unique implied-vol root, liquid wing).
+pub const MIN_LADDER_STRIKE_RATIO: f64 = 0.50;
+pub const MAX_LADDER_STRIKE_RATIO: f64 = 0.98;
+/// Pools worth less than $5 are ignored: too cheap to push around.
+pub const MIN_POOL_VALUE_MICRO: u64 = 5 * 1_000_000;
+/// Ladders with under an hour left are ignored (σ = v/√τ blows up near expiry).
+pub const MIN_SECS_TO_EXPIRY: i64 = 3_600;
+/// Spot used by the index must be at most this old.
+pub const MAX_SPOT_AGE_SECS: i64 = 60;
+/// Half-life of the smoothed FEAR30 that funding and liquidations will use.
+pub const FEAR_EMA_HALF_LIFE_SECS: i64 = 900;
+/// At most two ladders bracket the 30-day point.
+pub const MAX_INDEX_LADDERS: usize = 2;

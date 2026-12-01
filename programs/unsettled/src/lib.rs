@@ -1,5 +1,6 @@
 pub mod constants;
 pub mod error;
+pub mod fear;
 pub mod instructions;
 pub mod pm_amm;
 pub mod pyth;
@@ -36,5 +37,9 @@ pub mod unsettled {
 
     pub fn resolve_ladder_market(ctx: Context<ResolveLadderMarket>, strike_index: u8) -> Result<()> {
         instructions::resolve_ladder_market::handle_resolve_ladder_market(ctx, strike_index)
+    }
+
+    pub fn update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladder_count: u8) -> Result<()> {
+        instructions::update_index::handle_update_index(ctx, ladder_count)
     }
 }

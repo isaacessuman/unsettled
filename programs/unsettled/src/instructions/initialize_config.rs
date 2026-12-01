@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::{constants::*, state::Config};
+use crate::{constants::*, state::{Config, FearIndex}};
 
 #[derive(Accounts)]
 pub struct InitializeConfig<'info> {
@@ -8,6 +8,8 @@ pub struct InitializeConfig<'info> {
     pub admin: Signer<'info>,
     #[account(init, payer = admin, space = 8 + Config::INIT_SPACE, seeds = [CONFIG_SEED], bump)]
     pub config: Account<'info, Config>,
+    #[account(init, payer = admin, space = 8 + FearIndex::INIT_SPACE, seeds = [INDEX_SEED], bump)]
+    pub index: Account<'info, FearIndex>,
     /// CHECK: data-less system account; only its address (PDA) matters.
     #[account(seeds = [WALLET_SEED], bump)]
     pub wallet: UncheckedAccount<'info>,
@@ -24,5 +26,6 @@ pub fn handle_initialize_config(ctx: Context<InitializeConfig>, price_feed_id: [
     c.ladder_count = 0;
     c.bump = ctx.bumps.config;
     c.wallet_bump = ctx.bumps.wallet;
+    ctx.accounts.index.bump = ctx.bumps.index;
     Ok(())
 }

@@ -34,4 +34,10 @@ pub enum ErrorCode {
     InvalidPrice,
     #[msg("Market name is too long")]
     NameTooLong,
+    #[msg("Pyth spot price is too old")]
+    StaleSpot,
+    #[msg("Pass 1 or 2 ladders, each followed by its created markets in strike order")]
+    BadIndexAccounts,
+    #[msg("No ladder strike produced a usable implied volatility")]
+    NoUsableQuotes,
 }

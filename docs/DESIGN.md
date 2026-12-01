@@ -202,3 +202,33 @@ resolver can choose among several published prices (≤ 2 min of optionality).
 Tests: 8 passing (2 unit, 6 LiteSVM incl. "nobody, not even admin, can resolve a ladder
 market directly in pm-AMM"). Surfpool e2e: 4-strike ladder around live $73.28, settled
 at $69.62 by a fresh keeper key, all four sides correct.
+
+## Build log: FEAR30 index (Dec 1)
+
+`update_index` (permissionless crank) reads 1–2 ladders and a fresh Pyth spot
+(≤ 60 s old) and writes `FearIndex { fear30_bps, fear30_ema_bps, … }`.
+
+Key finding: pm-AMM prices YES as Φ((y − x)/L_eff), so each pool's state gives the
+Black-Scholes `d` exactly, with no inverse-normal or curve fitting:
+`d = (reserve_no − reserve_yes) / (L₀ · √(end_ts − last_accrual_ts))`
+(reserves and L₀ are I80F48 micro-USDC; verified against mainnet bytecode: a
+2000 bps market gives Φ(d) = 0.2000). Then σ = (d + √(d² − 2 ln(K/S))) / √τ, averaged
+in variance per ladder and interpolated in total variance to 30 days.
+
+Filters per strike: K/S in [0.50, 0.98], pool value ≥ $5, ladder ≥ 1 h from expiry,
+market not resolved. Output clamped to [1%, 1000%]. EMA half-life 15 min.
+
+pm-AMM constraint: initial price must be ≥ 1% (100 bps). Short ladders therefore need
+strikes nearer spot (14 d at 60% vol: an 80% strike is ~3%, a 70% strike ~0.1% → rejected).
+Ladder recipe: strikes at 80/85/90/95% of spot, tenors bracketing 30 d (e.g. 14 d + 45 d).
+
+Results:
+- LiteSVM, real pm-AMM bytecode: ladders opened at 60% / 90% vol → index reads 60.01%
+  and 90.00%; interpolated 84.17% vs 84.17% expected. 92k CU for 8 markets.
+- Surfpool fork, real USDC, live spot $73.16: 14 d @ 70% + 45 d @ 85% → FEAR30 81.85%.
+
+**Risk this exposes (must drive perp sizing):** with $300–500 pools, ~$400 of YES buys
+doubles the raw index (82% → 166%). The 15-min EMA moved only 82% → 83%, so funding and
+liquidations must use the EMA, and perp open interest must be capped by the cost of
+holding the index away from fair for longer than the EMA window (arbitrageurs earn the
+2% fee-adjusted mispricing back). Deeper ladder liquidity directly raises that cap.

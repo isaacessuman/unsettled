@@ -19,6 +19,7 @@ cargo test               # LiteSVM tests against the real mainnet pm-AMM + Metap
 # full flow on the fork: deploy, build a ladder around live SOL, time-travel, settle from Pyth
 solana program deploy -u localhost --program-id target/deploy/unsettled-keypair.json target/deploy/unsettled.so
 cd scripts && pnpm install && KEYPAIR=/path/to/localnet-only.json pnpm e2e:surfnet
+KEYPAIR=/path/to/localnet-only.json pnpm fear30:surfnet   # FEAR30 with real USDC liquidity + a trade (fresh fork)
 ```
 
 Test fixtures in `tests/fixtures/` are dumped from mainnet:

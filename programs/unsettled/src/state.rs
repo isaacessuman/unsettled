@@ -41,3 +41,22 @@ pub struct Ladder {
     pub settle_publish_time: i64,
     pub bump: u8,
 }
+
+/// The FEAR30 index: SOL 30-day implied volatility, in basis points of
+/// annualised vol (8_000 = 80%). Updated by anyone via `update_index`.
+#[account]
+#[derive(InitSpace)]
+pub struct FearIndex {
+    /// Latest reading.
+    pub fear30_bps: u32,
+    /// Time-weighted EMA (15 min half-life): what funding and liquidation use.
+    pub fear30_ema_bps: u32,
+    pub spot_micro: u64,
+    pub updated_ts: i64,
+    pub ladder_ids: [u32; 2],
+    pub ladder_vol_bps: [u32; 2],
+    pub ladders_used: u8,
+    pub strikes_used: u8,
+    pub update_count: u64,
+    pub bump: u8,
+}

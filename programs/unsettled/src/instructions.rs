@@ -2,8 +2,10 @@ pub mod create_ladder;
 pub mod create_ladder_market;
 pub mod initialize_config;
 pub mod resolve_ladder_market;
+pub mod update_index;
 
 pub use create_ladder::*;
 pub use create_ladder_market::*;
 pub use initialize_config::*;
 pub use resolve_ladder_market::*;
+pub use update_index::*;

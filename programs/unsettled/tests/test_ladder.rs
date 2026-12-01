@@ -57,6 +57,10 @@ fn set_time(svm: &mut LiteSVM, ts: i64) {
 }
 
 fn send(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Keypair, signers: &[&Keypair]) -> Result<(), String> {
+    send_cu(svm, ixs, payer, signers).map(|_| ())
+}
+
+fn send_cu(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Keypair, signers: &[&Keypair]) -> Result<u64, String> {
     let mut all = vec![Instruction {
         program_id: COMPUTE_BUDGET,
         accounts: vec![],
@@ -65,7 +69,7 @@ fn send(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Keypair, signers: &[&Key
     all.extend_from_slice(ixs);
     let msg = Message::new_with_blockhash(&all, Some(&payer.pubkey()), &svm.latest_blockhash());
     let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), signers).unwrap();
-    let res = svm.send_transaction(tx).map(|_| ()).map_err(|e| format!("{:?}\n{}", e.err, e.meta.logs.join("\n")));
+    let res = svm.send_transaction(tx).map(|m| m.compute_units_consumed).map_err(|e| format!("{:?}\n{}", e.err, e.meta.logs.join("\n")));
     svm.expire_blockhash();
     res
 }
@@ -108,6 +112,7 @@ fn setup() -> Env {
         unsettled::accounts::InitializeConfig {
             admin: admin.pubkey(),
             config,
+            index: pda(&[INDEX_SEED], &unsettled::id()),
             wallet,
             collateral_mint: mint,
             system_program: system_program::ID,
@@ -138,13 +143,17 @@ fn create_ladder(env: &mut Env, id: u32, expiry_ts: i64, strikes: Vec<u64>) -> R
 }
 
 fn create_market_ix(env: &Env, signer: Pubkey, ladder: Pubkey, index: u8, market_id: u64) -> Instruction {
+    create_market_ix_priced(env, signer, ladder, index, market_id, 2_000)
+}
+
+fn create_market_ix_priced(env: &Env, signer: Pubkey, ladder: Pubkey, index: u8, market_id: u64, price_bps: u16) -> Instruction {
     let market = pm_amm::market_pda(market_id);
     let yes_mint = pda(&[b"yes_mint", market.as_ref()], &PM_AMM_ID);
     let no_mint = pda(&[b"no_mint", market.as_ref()], &PM_AMM_ID);
     let meta = |m: &Pubkey| pda(&[b"metadata", MPL_TOKEN_METADATA_ID.as_ref(), m.as_ref()], &MPL_TOKEN_METADATA_ID);
     Instruction::new_with_bytes(
         unsettled::id(),
-        &unsettled::instruction::CreateLadderMarket { strike_index: index, market_id, initial_price_bps: 2_000 }.data(),
+        &unsettled::instruction::CreateLadderMarket { strike_index: index, market_id, initial_price_bps: price_bps }.data(),
         unsettled::accounts::CreateLadderMarket {
             admin: signer,
             config: env.config,
@@ -357,4 +366,278 @@ fn pm_amm_rejects_direct_resolution_by_anyone_else() {
     let admin = env.admin.insecure_clone();
     assert!(send(&mut env.svm, &[ix], &admin, &[&admin]).is_err());
     assert_eq!(market_data(&env, market)[MARKET_RESOLVED], 0);
+}
+
+/// Writes an initialized SPL token account holding `amount`.
+fn set_token_account(svm: &mut LiteSVM, key: Pubkey, mint: Pubkey, owner: Pubkey, amount: u64) {
+    let mut d = vec![0u8; 165];
+    d[0..32].copy_from_slice(mint.as_ref());
+    d[32..64].copy_from_slice(owner.as_ref());
+    d[64..72].copy_from_slice(&amount.to_le_bytes());
+    d[108] = 1; // AccountState::Initialized
+    svm.set_account(key, solana_account::Account { lamports: 2_039_280, data: d, owner: TOKEN_PROGRAM, executable: false, rent_epoch: 0 })
+        .unwrap();
+}
+
+fn ata(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
+    let ata_program = anchor_lang::pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+    pda(&[owner.as_ref(), TOKEN_PROGRAM.as_ref(), mint.as_ref()], &ata_program)
+}
+
+fn deposit_ix(env: &Env, signer: Pubkey, market: Pubkey, amount: u64) -> Instruction {
+    Instruction {
+        program_id: PM_AMM_ID,
+        accounts: vec![
+            AccountMeta::new(signer, true),
+            AccountMeta::new(market, false),
+            AccountMeta::new_readonly(env.mint, false),
+            AccountMeta::new(pda(&[b"vault", market.as_ref()], &PM_AMM_ID), false),
+            AccountMeta::new(ata(&signer, &env.mint), false),
+            AccountMeta::new(pda(&[b"lp", market.as_ref(), signer.as_ref()], &PM_AMM_ID), false),
+            AccountMeta::new_readonly(system_program::ID, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM, false),
+        ],
+        data: [vec![245, 99, 59, 25, 151, 71, 233, 249], amount.to_le_bytes().to_vec()].concat(),
+    }
+}
+
+fn u128_at(d: &[u8], o: usize) -> u128 {
+    u128::from_le_bytes(d[o..o + 16].try_into().unwrap())
+}
+
+#[test]
+#[ignore]
+fn probe_pm_amm_state() {
+    let mut env = setup();
+    let expiry = NOW + 30 * DAY;
+    let ladder = build_ladder(&mut env, 0, expiry, &[60]);
+    let market = read_ladder(&env, ladder).markets[0];
+    let lp = Keypair::new();
+    env.svm.airdrop(&lp.pubkey(), 1_000_000_000).unwrap();
+    set_token_account(&mut env.svm, ata(&lp.pubkey(), &env.mint), env.mint, lp.pubkey(), 1_000 * USD);
+    for (label, t, amt) in [("deposit 100", NOW, 100 * USD), ("deposit 300 @+10d", NOW + 10 * DAY, 300 * USD)] {
+        set_time(&mut env.svm, t);
+        let ix = deposit_ix(&env, lp.pubkey(), market, amt);
+        send(&mut env.svm, &[ix], &lp, &[&lp]).unwrap();
+        let d = market_data(&env, market);
+        println!(
+            "{label}: start_ts={} end_ts={} l_zero={} reserve_yes={} reserve_no={} last_accrual={} total_lp={} init_bps={}",
+            i64::from_le_bytes(d[176..184].try_into().unwrap()),
+            i64::from_le_bytes(d[184..192].try_into().unwrap()),
+            u128_at(&d, 192), u128_at(&d, 208), u128_at(&d, 224),
+            i64::from_le_bytes(d[240..248].try_into().unwrap()),
+            u128_at(&d, 296),
+            u16::from_le_bytes(d[379..381].try_into().unwrap()),
+        );
+    }
+}
+
+// ---------------------------------------------------------------- FEAR30 ----
+
+use unsettled::fear;
+
+const PROTOCOL_DAO: Pubkey = anchor_lang::pubkey!("4qXyczAr5DuBVaHUwmZT5Xt6hgQ6RwqBYcFGtrv8QEph");
+
+/// Builds a ladder whose markets open at the fair price for `sigma`, then
+/// seeds each with `lp_usd` of liquidity from `lp`.
+fn build_priced_ladder(env: &mut Env, id: u32, expiry: i64, spot_usd: f64, strikes_usd: &[u64], sigma: f64, lp: &Keypair, lp_usd: u64) -> Pubkey {
+    let ladder = create_ladder(env, id, expiry, strikes_usd.iter().map(|k| k * USD).collect()).unwrap();
+    let now: Clock = env.svm.get_sysvar();
+    let tau = (expiry - now.unix_timestamp) as f64 / fear::YEAR_SECS;
+    for (i, &k) in strikes_usd.iter().enumerate() {
+        let p = fear::cdf(fear::fair_d(sigma, k as f64, spot_usd, tau));
+        let bps = (p * 10_000.0).round() as u16;
+        let market_id = 7_000_000 + id as u64 * 100 + i as u64;
+        let ix = create_market_ix_priced(env, env.admin.pubkey(), ladder, i as u8, market_id, bps);
+        let admin = env.admin.insecure_clone();
+        send(&mut env.svm, &[ix], &admin, &[&admin]).unwrap();
+        let ix = deposit_ix(env, lp.pubkey(), pm_amm::market_pda(market_id), lp_usd * USD);
+        send(&mut env.svm, &[ix], lp, &[lp]).unwrap();
+    }
+    ladder
+}
+
+fn update_index_ix(env: &Env, ladders: &[Pubkey], price_update: Pubkey) -> Instruction {
+    let mut metas = unsettled::accounts::UpdateIndex {
+        config: env.config,
+        index: pda(&[INDEX_SEED], &unsettled::id()),
+        price_update,
+    }
+    .to_account_metas(None);
+    for l in ladders {
+        metas.push(AccountMeta::new_readonly(*l, false));
+        let lad = read_ladder(env, *l);
+        for i in 0..lad.strike_count as usize {
+            if lad.created_mask & (1 << i) != 0 {
+                metas.push(AccountMeta::new_readonly(lad.markets[i], false));
+            }
+        }
+    }
+    Instruction::new_with_bytes(
+        unsettled::id(),
+        &unsettled::instruction::UpdateIndex { ladder_count: ladders.len() as u8 }.data(),
+        metas,
+    )
+}
+
+fn read_index(env: &Env) -> unsettled::state::FearIndex {
+    let acc = env.svm.get_account(&pda(&[INDEX_SEED], &unsettled::id())).unwrap();
+    unsettled::state::FearIndex::try_deserialize(&mut acc.data.as_slice()).unwrap()
+}
+
+fn crank(env: &mut Env, ladders: &[Pubkey], price_update: Pubkey) -> Result<u64, String> {
+    let ix = update_index_ix(env, ladders, price_update);
+    let keeper = Keypair::new();
+    env.svm.airdrop(&keeper.pubkey(), 100_000_000).unwrap();
+    send_cu(&mut env.svm, &[ix], &keeper, &[&keeper])
+}
+
+fn buy_yes_ix(env: &Env, buyer: Pubkey, market: Pubkey, usd: u64) -> Instruction {
+    let yes_mint = pda(&[b"yes_mint", market.as_ref()], &PM_AMM_ID);
+    let no_mint = pda(&[b"no_mint", market.as_ref()], &PM_AMM_ID);
+    Instruction {
+        program_id: PM_AMM_ID,
+        accounts: vec![
+            AccountMeta::new(buyer, true),
+            AccountMeta::new(market, false),
+            AccountMeta::new_readonly(env.mint, false),
+            AccountMeta::new(yes_mint, false),
+            AccountMeta::new(no_mint, false),
+            AccountMeta::new(pda(&[b"vault", market.as_ref()], &PM_AMM_ID), false),
+            AccountMeta::new(ata(&buyer, &env.mint), false),
+            AccountMeta::new(ata(&buyer, &yes_mint), false),
+            AccountMeta::new(ata(&buyer, &no_mint), false),
+            AccountMeta::new(ata(&PROTOCOL_DAO, &env.mint), false),
+            AccountMeta::new(ata(&env.wallet, &env.mint), false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM, false),
+        ],
+        // SwapDirection::UsdcToYes = 0, amount_in, min_output = 1
+        data: [vec![248, 198, 158, 145, 225, 117, 135, 200, 0], (usd * USD).to_le_bytes().to_vec(), 1u64.to_le_bytes().to_vec()].concat(),
+    }
+}
+
+struct VolSetup {
+    env: Env,
+    near: Pubkey,
+    far: Pubkey,
+    spot: Pubkey,
+}
+
+/// Spot $100; 14-day ladder priced at 60% vol, 45-day ladder at 90% vol.
+fn vol_setup() -> VolSetup {
+    let mut env = setup();
+    let lp = Keypair::new();
+    env.svm.airdrop(&lp.pubkey(), 1_000_000_000).unwrap();
+    set_token_account(&mut env.svm, ata(&lp.pubkey(), &env.mint), env.mint, lp.pubkey(), 100_000 * USD);
+    let strikes = [80, 85, 90, 95];
+    let near = build_priced_ladder(&mut env, 0, NOW + 14 * DAY, 100.0, &strikes, 0.60, &lp, 500);
+    let far = build_priced_ladder(&mut env, 1, NOW + 45 * DAY, 100.0, &strikes, 0.90, &lp, 500);
+    let spot = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 100_00_000_000, 5_000_000, NOW);
+    VolSetup { env, near, far, spot }
+}
+
+#[test]
+fn fear30_recovers_the_vol_the_ladders_were_priced_at() {
+    let VolSetup { mut env, near, far, spot } = vol_setup();
+
+    // One ladder: FEAR30 is that ladder's vol.
+    crank(&mut env, &[near], spot).unwrap();
+    let idx = read_index(&env);
+    println!("near only: {} bps from {} strikes", idx.fear30_bps, idx.strikes_used);
+    assert_eq!(idx.strikes_used, 4);
+    assert!((idx.fear30_bps as i64 - 6_000).abs() <= 120, "near {}", idx.fear30_bps);
+
+    // Two ladders: interpolate total variance to 30 days.
+    let cu = crank(&mut env, &[near, far], spot).unwrap();
+    let idx = read_index(&env);
+    let w30 = 0.36 * 14.0 + (0.81 * 45.0 - 0.36 * 14.0) * (16.0 / 31.0);
+    let expect = ((w30 / 30.0) as f64).sqrt() * 10_000.0;
+    println!("near+far: {} bps (expected {:.0}), ladder vols {:?}, {} CU", idx.fear30_bps, expect, idx.ladder_vol_bps, cu);
+    assert!((idx.fear30_bps as f64 - expect).abs() <= 150.0, "{} vs {expect}", idx.fear30_bps);
+    assert!((idx.ladder_vol_bps[1] as i64 - 9_000).abs() <= 150);
+    assert_eq!(idx.spot_micro, 100 * USD);
+    assert!(cu < 200_000, "update_index used {cu} CU");
+}
+
+#[test]
+fn fear30_rises_when_traders_buy_crash_protection() {
+    let VolSetup { mut env, near, far, spot } = vol_setup();
+    crank(&mut env, &[near, far], spot).unwrap();
+    let before = read_index(&env);
+
+    // A trader buys $150 of YES on every far strike ("SOL below $K" = crash protection).
+    let trader = Keypair::new();
+    env.svm.airdrop(&trader.pubkey(), 1_000_000_000).unwrap();
+    set_token_account(&mut env.svm, ata(&trader.pubkey(), &env.mint), env.mint, trader.pubkey(), 10_000 * USD);
+    set_token_account(&mut env.svm, ata(&PROTOCOL_DAO, &env.mint), env.mint, PROTOCOL_DAO, 0);
+    set_token_account(&mut env.svm, ata(&env.wallet, &env.mint), env.mint, env.wallet, 0);
+    let l = read_ladder(&env, far);
+    for i in 0..l.strike_count as usize {
+        let m = l.markets[i];
+        let yes = pda(&[b"yes_mint", m.as_ref()], &PM_AMM_ID);
+        let no = pda(&[b"no_mint", m.as_ref()], &PM_AMM_ID);
+        set_token_account(&mut env.svm, ata(&trader.pubkey(), &yes), yes, trader.pubkey(), 0);
+        set_token_account(&mut env.svm, ata(&trader.pubkey(), &no), no, trader.pubkey(), 0);
+        let ix = buy_yes_ix(&env, trader.pubkey(), m, 150);
+        send(&mut env.svm, &[ix], &trader, &[&trader]).unwrap();
+    }
+
+    set_time(&mut env.svm, NOW + 30);
+    let spot2 = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 100_00_000_000, 5_000_000, NOW + 25);
+    crank(&mut env, &[near, far], spot2).unwrap();
+    let after = read_index(&env);
+    println!("FEAR30 {} → {} bps; EMA {} → {}", before.fear30_bps, after.fear30_bps, before.fear30_ema_bps, after.fear30_ema_bps);
+    assert!(after.fear30_bps > before.fear30_bps + 200, "fear should jump");
+    // The EMA moves only a little in 30 s: one trade can't yank what funding uses.
+    assert!(after.fear30_ema_bps > before.fear30_ema_bps);
+    assert!(after.fear30_ema_bps < before.fear30_ema_bps + (after.fear30_bps - before.fear30_bps) / 10);
+    // The program's wallet earned the creator half of the 2% fee.
+    let fee = env.svm.get_account(&ata(&env.wallet, &env.mint)).unwrap();
+    let earned = u64::from_le_bytes(fee.data[64..72].try_into().unwrap());
+    println!("creator fees earned by protocol wallet: ${:.2}", earned as f64 / 1e6);
+    assert!(earned > 0);
+}
+
+#[test]
+fn fear30_rejects_stale_spot_and_wrong_accounts() {
+    let VolSetup { mut env, near, far, spot } = vol_setup();
+    set_time(&mut env.svm, NOW + MAX_SPOT_AGE_SECS + 1);
+    expect_err(crank(&mut env, &[near], spot), "StaleSpot");
+
+    set_time(&mut env.svm, NOW);
+    let wrong_feed = set_price(&mut env.svm, PYTH_RECEIVER_ID, [3; 32], true, 100_00_000_000, 1, NOW);
+    expect_err(crank(&mut env, &[near], wrong_feed), "WrongPriceFeed");
+
+    // Markets passed in the wrong order.
+    let mut ix = update_index_ix(&env, &[near], spot);
+    ix.accounts.swap(4, 5);
+    let k = Keypair::new();
+    env.svm.airdrop(&k.pubkey(), 100_000_000).unwrap();
+    expect_err(send(&mut env.svm, &[ix], &k, &[&k]), "AccountMismatch");
+
+    // A market from another ladder smuggled in.
+    let mut ix = update_index_ix(&env, &[near], spot);
+    ix.accounts[4].pubkey = read_ladder(&env, far).markets[0];
+    expect_err(send(&mut env.svm, &[ix], &k, &[&k]), "AccountMismatch");
+
+    // Trailing extra account.
+    let mut ix = update_index_ix(&env, &[near], spot);
+    ix.accounts.push(AccountMeta::new_readonly(far, false));
+    expect_err(send(&mut env.svm, &[ix], &k, &[&k]), "BadIndexAccounts");
+}
+
+#[test]
+#[ignore]
+fn probe_min_initial_price() {
+    let mut env = setup();
+    let ladder = create_ladder(&mut env, 0, NOW + DAY, vec![60 * USD]).unwrap();
+    for (n, bps) in [1u16, 10, 49, 50, 99, 100, 101, 9_900, 9_901, 9_999].iter().enumerate() {
+        let ix = create_market_ix_priced(&env, env.admin.pubkey(), ladder, 0, 5_000 + n as u64, *bps);
+        let admin = env.admin.insecure_clone();
+        let r = send(&mut env.svm, &[ix], &admin, &[&admin]);
+        println!("initial_price_bps {bps}: {}", if r.is_ok() { "ok" } else { "rejected" });
+        if r.is_ok() {
+            break;
+        }
+    }
 }
