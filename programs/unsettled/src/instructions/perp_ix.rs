@@ -110,6 +110,49 @@ pub fn handle_set_risk_params(ctx: Context<SetRiskParams>, params: RiskParams) -
     Ok(())
 }
 
+// ---------------------------------------------- withdraw_protocol_fees ----
+
+/// Protocol revenue from the perp: the protocol half of taker fees, tracked in
+/// `Perp.protocol_fees` and held in the shared vault. Admin-only, capped at that
+/// counter (so it can never reach trader collateral or the insurance fund), and
+/// refused while the vault holds less than everything it owes.
+#[derive(Accounts)]
+pub struct WithdrawProtocolFees<'info> {
+    pub admin: Signer<'info>,
+    #[account(mut, seeds = [PERP_SEED], bump)]
+    pub perp: AccountLoader<'info, Perp>,
+    #[account(mut, seeds = [PERP_VAULT_SEED], bump)]
+    pub vault: Account<'info, TokenAccount>,
+    #[account(mut, token::mint = vault.mint)]
+    pub destination: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+}
+
+pub fn handle_withdraw_protocol_fees(ctx: Context<WithdrawProtocolFees>, amount: u64) -> Result<()> {
+    let (amount, bump) = {
+        let mut p = ctx.accounts.perp.load_mut()?;
+        require_keys_eq!(p.admin, ctx.accounts.admin.key(), ErrorCode::Unauthorized);
+        let available = p.protocol_fees.max(0) as u64;
+        let amount = if amount == 0 { available } else { amount };
+        require!(amount > 0 && amount <= available, ErrorCode::WithdrawTooLarge);
+        require!(ctx.accounts.vault.amount as i128 >= p.claims(), ErrorCode::VaultShort);
+        p.protocol_fees -= amount as i64;
+        (amount, p.bump)
+    };
+    let a = &ctx.accounts;
+    let seeds: &[&[u8]] = &[PERP_SEED, &[bump]];
+    token::transfer(
+        CpiContext::new_with_signer(
+            a.token_program.key(),
+            Transfer { from: a.vault.to_account_info(), to: a.destination.to_account_info(), authority: a.perp.to_account_info() },
+            &[seeds],
+        ),
+        amount,
+    )?;
+    msg!("withdrew {} perp protocol fees", amount);
+    Ok(())
+}
+
 // ------------------------------------------------------- register_trader ----
 
 #[derive(Accounts)]

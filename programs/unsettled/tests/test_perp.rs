@@ -343,3 +343,62 @@ fn take_profit_fires_permissionlessly_on_chain() {
     assert_eq!(p.traders[0].collateral, 100 * USD as i64 + 10 * USD as i64 - 170_000);
     assert_solvent(&env);
 }
+
+#[test]
+fn admin_withdraws_perp_protocol_fees_and_nothing_more() {
+    let mut env = setup(2);
+    deposit(&mut env, 0, 100);
+    deposit(&mut env, 1, 100);
+    // One $80 trade: $0.08 taker fee, half insurance, half protocol.
+    order(&mut env, 1, OrderSide::Ask, 8_000, 100, false).unwrap();
+    order(&mut env, 0, OrderSide::Bid, 8_000, 100, true).unwrap();
+    let p = perp(&env);
+    assert_eq!((p.protocol_fees, p.insurance), (40_000, 40_000));
+
+    let treasury = Pubkey::new_unique();
+    set_token_account(&mut env.svm, treasury, env.mint, env.admin.pubkey(), 0);
+    let ix = |signer: Pubkey, amount: u64| {
+        Instruction::new_with_bytes(
+            unsettled::id(),
+            &unsettled::instruction::WithdrawProtocolFees { amount }.data(),
+            unsettled::accounts::WithdrawProtocolFees {
+                admin: signer,
+                perp: pda(&[PERP_SEED]),
+                vault: pda(&[PERP_VAULT_SEED]),
+                destination: treasury,
+                token_program: TOKEN_PROGRAM,
+            }
+            .to_account_metas(None),
+        )
+    };
+    let admin = env.admin.insecure_clone();
+    let mallory = env.traders[1].0.insecure_clone();
+
+    // Only the admin, and never more than the protocol's share.
+    expect_err(send(&mut env.svm, ix(mallory.pubkey(), 0), &mallory), "Unauthorized");
+    expect_err(send(&mut env.svm, ix(admin.pubkey(), 40_001), &admin), "WithdrawTooLarge");
+
+    // A vault short of what it owes keeps its fees.
+    let vault = pda(&[PERP_VAULT_SEED]);
+    let full = token_balance(&env.svm, vault);
+    set_token_account(&mut env.svm, vault, env.mint, pda(&[PERP_SEED]), full - 1);
+    expect_err(send(&mut env.svm, ix(admin.pubkey(), 1), &admin), "VaultShort");
+    set_token_account(&mut env.svm, vault, env.mint, pda(&[PERP_SEED]), full);
+
+    // Partial, then the rest; traders' money and insurance untouched.
+    send(&mut env.svm, ix(admin.pubkey(), 15_000), &admin).unwrap();
+    send(&mut env.svm, ix(admin.pubkey(), 0), &admin).unwrap();
+    let p = perp(&env);
+    assert_eq!(token_balance(&env.svm, treasury), 40_000);
+    assert_eq!((p.protocol_fees, p.insurance), (0, 40_000));
+    expect_err(send(&mut env.svm, ix(admin.pubkey(), 0), &admin), "WithdrawTooLarge");
+    assert_solvent(&env);
+    // Both traders can still take out everything that is theirs.
+    order(&mut env, 1, OrderSide::Bid, 8_000, 100, false).unwrap();
+    order(&mut env, 0, OrderSide::Ask, 8_000, 100, true).unwrap();
+    for t in 0..2 {
+        let c = perp(&env).traders[t].collateral as u64;
+        withdraw(&mut env, t, c).unwrap();
+    }
+    assert_solvent(&env);
+}

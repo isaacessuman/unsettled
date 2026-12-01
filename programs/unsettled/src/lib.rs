@@ -93,6 +93,11 @@ pub mod unsettled {
         instructions::perp_ix::handle_execute_trigger(ctx, slot)
     }
 
+    /// Admin: withdraw the perp's protocol share of taker fees (never collateral or insurance). `0` = all.
+    pub fn withdraw_protocol_fees(ctx: Context<WithdrawProtocolFees>, amount: u64) -> Result<()> {
+        instructions::perp_ix::handle_withdraw_protocol_fees(ctx, amount)
+    }
+
     /// Admin: move ladder creator fees (protocol revenue) out of the wallet PDA's USDC account.
     pub fn sweep_fees(ctx: Context<SweepFees>, amount: u64) -> Result<()> {
         instructions::sweep_fees::handle_sweep_fees(ctx, amount)

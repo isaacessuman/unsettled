@@ -44,6 +44,7 @@ const IX_LABEL: Record<string, string> = {
   RegisterTrader: "Account opened",
   InitPerp: "Market created",
   SweepFees: "Protocol fees swept",
+  WithdrawProtocolFees: "Protocol fees withdrawn",
   SetRiskParams: "Risk limits changed",
   InitializeConfig: "Program set up",
 };
@@ -121,11 +122,11 @@ const TESTS = [
   { n: "18", t: "Unit tests", b: "Matching, margin, funding, liquidation, triggers and the FEAR30 maths, in programs/unsettled/src." },
   { n: "20 × 1,500", t: "Random-trading fuzz", b: "20 seeds of 1,500 random orders, cancels, price moves, liquidations and TP/SL. After every step: vault covers every claim, open interest matches positions." },
   { n: "10", t: "Ladder tests on a VM", b: "Create, price, resolve with a real Pyth account, reject early or stale prices, admin-only fee sweep. Runs the real pm-AMM program." },
-  { n: "4", t: "Perp tests on a VM", b: "Deposit → trade → funding → liquidation → withdraw end to end, plus a stranger firing your take-profit." },
+  { n: "5", t: "Perp tests on a VM", b: "Deposit → trade → funding → liquidation → withdraw end to end, a stranger firing your take-profit, and admin fee withdrawal that can't touch traders' money." },
 ];
 
 const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[] = [
-  { what: "Unsettled program (index, order book, margin, funding, liquidations, TP/SL)", status: "real", note: "One Anchor program, ~380 KB. Every number on this site is read from its accounts." },
+  { what: "Unsettled program (index, order book, margin, funding, liquidations, TP/SL)", status: "real", note: "One Anchor program, ~390 KB. Every number on this site is read from its accounts." },
   { what: "PREDICT pm-AMM markets the index reads", status: "real", note: "The real mainnet program, cloned onto the fork. It is not audited, which is why open interest is capped by its liquidity." },
   { what: "Pyth SOL/USD price account", status: "real", note: "The real mainnet account and decoder. On the fork our keeper writes fresh prices into it so time can move." },
   { what: "USDC", status: "real", note: "The real mainnet mint. On the fork, test USDC is minted by a cheat-code, so it's worth nothing." },
@@ -201,7 +202,7 @@ export function ProofView() {
               <Item k="Owed to traders + fund"><Usd micro={owed} /></Item>
               <Item k="Surplus"><Usd micro={surplus} className={surplus !== null && surplus < 0 ? "text-alert" : "text-signal"} /></Item>
               <Item k="Insurance fund"><Usd micro={perp?.insurance} /></Item>
-              <Item k="Protocol revenue"><Usd micro={perp && ladderFees !== null ? perp.protocolFees + ladderFees : null} /></Item>
+              <Item k="Protocol revenue held"><Usd micro={perp && ladderFees !== null ? perp.protocolFees + ladderFees : null} /></Item>
               <Item k="Bad debt ever"><Usd micro={perp?.badDebt} className={perp && perp.badDebt > 0 ? "text-alert" : ""} /></Item>
               <Item k="Longs = shorts">
                 <span className="num">{longs === null ? "—" : `${longs.toLocaleString()} = ${shorts?.toLocaleString()}`}</span>

@@ -1320,6 +1320,82 @@ export type Unsettled = {
           "type": "u64"
         }
       ]
+    },
+    {
+      "name": "withdrawProtocolFees",
+      "docs": [
+        "Admin: withdraw the perp's protocol share of taker fees (never collateral or insurance). `0` = all."
+      ],
+      "discriminator": [
+        11,
+        68,
+        165,
+        98,
+        18,
+        208,
+        134,
+        73
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "perp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "destination",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
     }
   ],
   "accounts": [
@@ -1566,6 +1642,11 @@ export type Unsettled = {
       "code": 6037,
       "name": "noLiquidity",
       "msg": "Nothing on the book within the trigger slippage"
+    },
+    {
+      "code": 6038,
+      "name": "vaultShort",
+      "msg": "The vault holds less than it owes; fees stay put until it is whole"
     }
   ],
   "types": [

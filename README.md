@@ -103,12 +103,12 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 
 | | Status |
 |---|---|
-| Anchor program: ladder, index, resolver, perp, TP/SL, fee sweep | Real, tested (32 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
+| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (33 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
 | Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
 | Crash cover: buy, sell and claim on our pm-AMM ladder markets | Real |
 | Gasless trading (`/api/sponsor` pays fees for Unsettled transactions and trades on our pm-AMM markets) | Real |
 | Email and passkey login (Turnkey embedded wallets) | Real |
-| Protocol revenue: perp taker fees + pm-AMM creator fees to the program PDA | Real |
+| Protocol revenue: half of perp taker fees + pm-AMM creator fees, withdrawable by the admin (`withdraw_protocol_fees`, `sweep_fees`) and never from trader collateral or insurance | Real |
 | Mainnet deployment | Pending |
 
 ## Run it locally

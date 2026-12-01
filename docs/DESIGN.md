@@ -140,7 +140,7 @@ The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range consta
 - [ ] Pyth SOL/USD feed id and `PriceUpdateV2` account on mainnet; is the sponsored feed account available? (feed id + account parsing done on the fork; confirm the sponsored account at mainnet deploy)
 - [ ] Hermes API key obtained; latency of a fresh update after `endTs` (mainnet only: the fork writes Pyth directly)
 - [x] On-chain Φ / Φ⁻¹ compute-unit cost under budget (≈92k CU for 8 markets)
-- [x] Program binary size → deploy rent (378,000 bytes → ≈1.92 SOL, refundable on close)
+- [x] Program binary size → deploy rent (386,408 bytes → ≈1.96 SOL, refundable on close)
 - [x] Pre-launch prep: rules say the *submitted work* must be built during the hackathon, so design prep is fine and all code starts Dec 1
 
 ## 11. Submission checklist
@@ -383,3 +383,15 @@ also raises the perp's depth-based OI cap).
 - Tested on the fork with the Turnkey email wallet: $25 YES buy (paid exactly $25, got 86.70,
   fee $0.25 to each side), $5 NO buy and sell-back (both sponsored, trader SOL unchanged), and
   a buy on a 6-minute Roll ladder followed by settlement and claim.
+
+## Build log: perp fee withdrawal (Dec 1)
+
+Gap: the perp's protocol share of taker fees (`Perp.protocol_fees`) accrued in the shared vault
+but nothing could take it out, so "revenue from day one" was only half true. Added
+`withdraw_protocol_fees(amount)` (admin-only, `0` = all): capped at the `protocol_fees` counter, so
+it can never reach trader collateral or the insurance fund, and refused with `VaultShort` while the
+vault holds less than everything it owes. Test: non-admin refused, over-withdrawal refused, short
+vault refused, partial + full withdrawal, insurance untouched, then both traders still withdraw
+everything. Upgraded on the fork and withdrew $1 for real.
+
+Tests: 18 unit + 10 ladder (2 ignored) + 5 perp. Binary 386,408 bytes (≈1.96 SOL deploy rent).

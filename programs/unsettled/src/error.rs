@@ -78,4 +78,6 @@ pub enum ErrorCode {
     NotTriggered,
     #[msg("Nothing on the book within the trigger slippage")]
     NoLiquidity,
+    #[msg("The vault holds less than it owes; fees stay put until it is whole")]
+    VaultShort,
 }
