@@ -92,4 +92,9 @@ pub mod unsettled {
     pub fn execute_trigger(ctx: Context<CrankFunding>, slot: u16) -> Result<()> {
         instructions::perp_ix::handle_execute_trigger(ctx, slot)
     }
+
+    /// Admin: move ladder creator fees (protocol revenue) out of the wallet PDA's USDC account.
+    pub fn sweep_fees(ctx: Context<SweepFees>, amount: u64) -> Result<()> {
+        instructions::sweep_fees::handle_sweep_fees(ctx, amount)
+    }
 }

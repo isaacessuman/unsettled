@@ -6,26 +6,79 @@ Unsettled is a fully on-chain perpetual on SOL 30-day implied volatility (**FEAR
 The index is read from a ladder of PREDICT pm-AMM "SOL below $K on date T" markets and
 settled by Pyth. Solana LPs are short volatility; one tap on **Hedge my LP** offsets that.
 
-Status: work in progress for the Solana Foundation Perps & Prediction Markets hackathon (Dec 2026).
-See [docs/DESIGN.md](docs/DESIGN.md).
+Built for the Solana Foundation Perps & Prediction Markets hackathon (Dec 2026).
+Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
 
-## Local development
+## The problem
+
+1. **Solana LPs are short volatility and can't hedge it.** An AMM LP position behaves like a
+   short straddle (Milionis, Moallemi, Roughgarden, *LVR*). On Solana you can sell volatility,
+   but nothing lets you simply buy it. Volmex's SVIV measures it; no venue trades it.
+2. **Solana's open prediction-market engine has no oracle settlement.** PREDICT's pm-AMM
+   resolves markets by their creator, which its own docs list as a known limitation.
+
+## How it works
+
+```
+ Pyth SOL/USD ──────────────────────────────┐
+                                            ▼
+ pm-AMM ladder ("SOL below $K on T") ──► update_index ──► FEAR30 (EMA)
+        ▲                                                   │
+        │ CPI create / resolve (PDA authority)              ▼
+ resolve_ladder_market (permissionless, Pyth)   order-book perp: limit / IOC, funding,
+                                                isolated margin, liquidations, TP/SL
+```
+
+- **Index.** Each ladder market prices Pr(SOL_T < K). Inverting the lognormal model
+  (`P = Φ(d)`) gives the implied vol per market; total variance is interpolated to a
+  constant 30 days. The math runs on-chain (fixed-point Φ / Φ⁻¹, about 92k CU for 8 markets).
+- **Resolution.** Anyone can resolve an expired ladder market with a Pyth `PriceUpdateV2`
+  (feed id, publish-time window and confidence checked). The ladder authority is a program
+  PDA, so nobody, including us, decides outcomes.
+- **Perp.** One zero-copy account: 48 trader slots, a 32+32 order book with price-time
+  priority, self-trade prevention, continuous funding toward the index, and take-profit /
+  stop-loss stored on-chain and executed permissionlessly.
+- **Hedge my LP.** Enter your LP value and range; the app sizes a long FEAR30 position
+  that offsets the position's sensitivity to volatility, and opens it in one tap.
+
+## Safety
+
+- Isolated margin; 3x max leverage; per-trader position cap.
+- Margin and liquidation use the FEAR30 **EMA**, never a single reading.
+- **Open interest capped by ladder depth**: a thin ladder means a small perp, automatically.
+- **Oracle-free exit**: if FEAR30 goes stale for 30 min the perp turns reduce-only, and
+  positions can still be closed with no oracle.
+- Liquidation deficits are paid by insurance, then recorded as `bad_debt`, never hidden.
+- A randomized invariant test (20 seeds × 1,500 ops) checks after every step that positions
+  net to zero and the vault covers every claim. `/proof` runs the same solvency check live.
+- Inherited risks, stated plainly: pm-AMM is unaudited and has a single-key upgrade authority.
+
+## Why Solana
+
+Pyth prices land every slot; cranks, funding and liquidations cost fractions of a cent; and
+pm-AMM is a Solana-native prediction-market engine whose Gaussian pricing maps directly onto
+an implied-vol inversion. Unsettled adds the oracle settlement pm-AMM was missing.
+
+## What's real
+
+| | Status |
+|---|---|
+| Anchor program: ladder, index, resolver, perp, TP/SL, fee sweep | Real, tested (32 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
+| Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
+| Gasless trading (`/api/sponsor` pays fees for Unsettled-only transactions) | Real |
+| Email and passkey login (Turnkey embedded wallets) | Real |
+| Protocol revenue: perp taker fees + pm-AMM creator fees to the program PDA | Real |
+| Mainnet deployment | Pending |
+
+## Run it locally
 
 ```bash
 ./scripts/surfnet.sh     # mainnet fork on localhost:8899 (pm-AMM + Pyth available)
 anchor build
-cargo test               # LiteSVM tests against the real mainnet pm-AMM + Metaplex bytecode
+cargo test --release     # LiteSVM tests against the real mainnet pm-AMM + Metaplex bytecode
 
-# full flow on the fork: deploy, build a ladder around live SOL, time-travel, settle from Pyth
 solana program deploy -u localhost --program-id target/deploy/unsettled-keypair.json target/deploy/unsettled.so
-cd scripts && pnpm install && KEYPAIR=/path/to/localnet-only.json pnpm e2e:surfnet
-KEYPAIR=/path/to/localnet-only.json pnpm fear30:surfnet   # FEAR30 with real USDC liquidity + a trade (fresh fork)
-```
-
-### Web app
-
-```bash
-KEYPAIR=/path/to/localnet-only.json node scripts/demo-surfnet.cjs   # seed ladders, FEAR30, perp + market maker, then keep cranking
+KEYPAIR=/path/to/localnet-only.json node scripts/demo-surfnet.cjs   # seed ladders, FEAR30, perp + market maker, keep cranking
 cd app && pnpm install && pnpm dev                                   # http://localhost:3000
 ```
 
@@ -36,14 +89,29 @@ After changing the program, run `pnpm sync-idl` in `app/`.
 The keeper (`demo-surfnet.cjs`) refreshes Pyth on the fork, cranks FEAR30 and funding, quotes
 the book, fires take-profit / stop-loss and liquidations (both permissionless), and resolves
 expired ladders. `node scripts/demo-surfnet.cjs --roll 6` opens a 6-minute ladder so you can
-press **Resolve with Pyth** on `/fear30` on camera.
+press **Resolve with Pyth** on `/fear30` on camera. Other scripts: `pnpm e2e:surfnet`
+(ladder → time travel → Pyth settlement) and `pnpm fear30:surfnet` in `scripts/`.
 
-Gasless trading: put `FEE_PAYER_SECRET=[...]` (a JSON keypair with a little SOL, server-only)
+**Gasless trading:** put `FEE_PAYER_SECRET=[...]` (a JSON keypair with a little SOL, server-only)
 in `app/.env.local`. The `/api/sponsor` route then pays the network fee for Unsettled-only
 transactions. Leave it unset to have wallets pay their own fees.
 
-Email / passkey login: set `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`
+**Email / passkey login:** set `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`
 in `app/.env.local` (Turnkey dashboard → Authentication → Auth Proxy, with your origin allowed).
 
 Test fixtures in `tests/fixtures/` are dumped from mainnet:
 `solana program dump -u m GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y tests/fixtures/pm_amm.so` (and Metaplex `metaqbx…`).
+
+## Credits
+
+- [PREDICT pm-AMM](https://predict-pm-amm.dev) — the prediction-market engine behind the ladder (CPI, unmodified).
+- [Pyth Network](https://pyth.network) — SOL/USD prices for resolution and the index.
+- [Anchor](https://www.anchor-lang.com), [LiteSVM](https://github.com/LiteSVM/litesvm), [Surfpool](https://solana.com/docs/tools/surfpool).
+- [Turnkey](https://www.turnkey.com) — embedded wallets for email / passkey login.
+- [Volmex](https://volmex.finance) — SVIV, charted as a reference.
+- OrbitFlare — RPC.
+- Design of the fixed-slot order book and safety section inspired by Roster.
+
+## License
+
+[MIT](LICENSE)

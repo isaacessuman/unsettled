@@ -136,16 +136,16 @@ The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range consta
 ## 10. Day-1 verification checklist
 
 - [x] pm-AMM `initialize_market` / `resolve_market` work via CPI with a PDA authority. The authority pays rent, so use a data-less system-owned PDA wallet (confirmed from source; still test it on Surfpool)
-- [ ] pm-AMM Market account layout (443 bytes) deserialized from the IDL
-- [ ] Pyth SOL/USD feed id and `PriceUpdateV2` account on mainnet; is the sponsored feed account available?
-- [ ] Hermes API key obtained; latency of a fresh update after `endTs`
-- [ ] On-chain Φ / Φ⁻¹ compute-unit cost under budget
-- [ ] Program binary size → deploy rent
+- [x] pm-AMM Market account layout (443 bytes) deserialized from the IDL (index reads reserves on the fork and in LiteSVM)
+- [ ] Pyth SOL/USD feed id and `PriceUpdateV2` account on mainnet; is the sponsored feed account available? (feed id + account parsing done on the fork; confirm the sponsored account at mainnet deploy)
+- [ ] Hermes API key obtained; latency of a fresh update after `endTs` (mainnet only: the fork writes Pyth directly)
+- [x] On-chain Φ / Φ⁻¹ compute-unit cost under budget (≈92k CU for 8 markets)
+- [x] Program binary size → deploy rent (378,000 bytes → ≈1.92 SOL, refundable on close)
 - [x] Pre-launch prep: rules say the *submitted work* must be built during the hackathon, so design prep is fine and all code starts Dec 1
 
 ## 11. Submission checklist
 
-- [ ] Public GitHub repo (MIT), crediting pm-AMM, Pyth, Anchor/Pinocchio
+- [ ] Public GitHub repo (MIT), crediting pm-AMM, Pyth, Anchor/Pinocchio (LICENSE + credits in README done; flip repo to public)
 - [ ] Live mainnet demo URL
 - [ ] Add the live domain to Turnkey's allowed origins (dashboard → Authentication → Auth Proxy), or email/passkey login fails there
 - [ ] Pitch video ≤ 3 min; technical video ≤ 5 min
@@ -335,3 +335,18 @@ IDs go in `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFI
 Not done: a policy limiting email wallets to Unsettled transactions. Each user is the root
 of their own sub-organisation and Turnkey policies don't bind root users, so it would need
 a different setup (a delegated signing key with a policy), which isn't worth it before Dec 8.
+
+## Build log: plan audit + protocol revenue (Dec 1)
+
+Audited the plan against the build. Gap found: wow factor #8 (ladder creator fees) had no
+way out. pm-AMM pays half of each ladder swap fee to the market creator's USDC account,
+which is the wallet PDA's ATA, and only the program can sign for that PDA. Added
+`sweep_fees(amount)` (admin-only, `0` = all, signed with the wallet seeds) plus a LiteSVM
+test (non-admin rejected, over-balance rejected, partial then full sweep). The keeper now
+creates the fee ATA (`allowOwnerOffCurve`), and `/proof` shows protocol revenue (perp
+taker-fee share + ladder creator fees). Also added the MIT LICENSE and a judge-facing README.
+
+Tests: 18 unit + 10 ladder (2 ignored) + 4 perp, all passing. Binary 378,000 bytes.
+
+Not built (on the cut list): commitment vaults. Mainnet decision still open: the per-trader
+cap is 20,000 contracts (≈$16 at 80%), above the planned $5–10.

@@ -12,10 +12,16 @@ import {
   PYTH_SOL_USD,
   USDC_MINT,
   VAULT_PDA,
+  WALLET_PDA,
   explorerAccount,
   explorerTx,
 } from "@/lib/config";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import type { PublicKey } from "@solana/web3.js";
 import { pendingFunding, shortKey } from "@/lib/math";
+
+// pm-AMM pays half of every ladder swap fee to the market creator: our wallet PDA.
+const LADDER_FEES = getAssociatedTokenAddressSync(USDC_MINT, WALLET_PDA, true);
 import { Card, Usd } from "./ui";
 
 type Activity = { sig: string; time: number; ix: string; ok: boolean };
@@ -81,14 +87,14 @@ function useActivity() {
   return rows;
 }
 
-function useVaultBalance() {
+function useTokenBalance(account: PublicKey) {
   const { connection } = useConnection();
   const [bal, setBal] = useState<number | null>(null);
   useEffect(() => {
     let live = true;
     const load = () =>
       connection
-        .getTokenAccountBalance(VAULT_PDA)
+        .getTokenAccountBalance(account)
         .then((r) => live && setBal(Number(r.value.amount)))
         .catch(() => {});
     load();
@@ -97,7 +103,7 @@ function useVaultBalance() {
       live = false;
       clearInterval(t);
     };
-  }, [connection]);
+  }, [connection, account]);
   return bal;
 }
 
@@ -139,7 +145,8 @@ const BADGE_TEXT = { real: "Real", fork: IS_LOCAL ? "Fork only" : "Demo", "not-y
 export function ProofView() {
   const { snap } = useMarket();
   const perp = snap?.perp;
-  const vault = useVaultBalance();
+  const vault = useTokenBalance(VAULT_PDA);
+  const ladderFees = useTokenBalance(LADDER_FEES);
   const activity = useActivity();
   const now = snap?.now ?? 0;
 
@@ -191,6 +198,7 @@ export function ProofView() {
               <Item k="Owed to traders + fund"><Usd micro={owed} /></Item>
               <Item k="Surplus"><Usd micro={surplus} className={surplus !== null && surplus < 0 ? "text-alert" : "text-signal"} /></Item>
               <Item k="Insurance fund"><Usd micro={perp?.insurance} /></Item>
+              <Item k="Protocol revenue"><Usd micro={perp && ladderFees !== null ? perp.protocolFees + ladderFees : null} /></Item>
               <Item k="Bad debt ever"><Usd micro={perp?.badDebt} className={perp && perp.badDebt > 0 ? "text-alert" : ""} /></Item>
               <Item k="Longs = shorts">
                 <span className="num">{longs === null ? "—" : `${longs.toLocaleString()} = ${shorts?.toLocaleString()}`}</span>

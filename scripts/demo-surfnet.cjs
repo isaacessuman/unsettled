@@ -84,6 +84,8 @@ async function main() {
   }
   await rpc("surfnet_setTokenAccount", [kp.publicKey.toBase58(), USDC.toBase58(), { amount: 200_000 * 1e6 }]);
   const usdcAta = (await getOrCreateAssociatedTokenAccount(connection, kp, USDC, kp.publicKey)).address;
+  // Protocol revenue: pm-AMM pays ladder creator fees to the wallet PDA's USDC account (swept by admin).
+  await getOrCreateAssociatedTokenAccount(connection, kp, USDC, wallet, true);
 
   // The fork's Pyth account is frozen; we own its price from here on.
   const pythAcc = await connection.getAccountInfo(PYTH_SOL_USD);

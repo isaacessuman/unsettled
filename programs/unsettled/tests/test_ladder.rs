@@ -641,3 +641,58 @@ fn probe_min_initial_price() {
         }
     }
 }
+
+fn sweep_ix(env: &Env, admin: Pubkey, fee_account: Pubkey, destination: Pubkey, amount: u64) -> Instruction {
+    Instruction::new_with_bytes(
+        unsettled::id(),
+        &unsettled::instruction::SweepFees { amount }.data(),
+        unsettled::accounts::SweepFees {
+            admin,
+            config: env.config,
+            wallet: env.wallet,
+            fee_account,
+            destination,
+            token_program: TOKEN_PROGRAM,
+        }
+        .to_account_metas(None),
+    )
+}
+
+fn token_amount(env: &Env, key: Pubkey) -> u64 {
+    let d = env.svm.get_account(&key).unwrap().data;
+    u64::from_le_bytes(d[64..72].try_into().unwrap())
+}
+
+#[test]
+fn admin_sweeps_ladder_creator_fees_and_nobody_else_can() {
+    let mut env = setup();
+    // Creator fees paid by pm-AMM into the wallet PDA's USDC account.
+    let fees = ata(&env.wallet, &env.mint);
+    set_token_account(&mut env.svm, fees, env.mint, env.wallet, 12 * USD);
+    let treasury = Pubkey::new_unique();
+    set_token_account(&mut env.svm, treasury, env.mint, env.admin.pubkey(), 0);
+
+    // A stranger can't move it, even to their own account.
+    let thief = Keypair::new();
+    env.svm.airdrop(&thief.pubkey(), 100_000_000).unwrap();
+    let theirs = Pubkey::new_unique();
+    set_token_account(&mut env.svm, theirs, env.mint, thief.pubkey(), 0);
+    let ix = sweep_ix(&env, thief.pubkey(), fees, theirs, 0);
+    expect_err(send(&mut env.svm, &[ix], &thief, &[&thief]), "Unauthorized");
+
+    // Can't sweep more than is there.
+    let admin = env.admin.insecure_clone();
+    let ix = sweep_ix(&env, admin.pubkey(), fees, treasury, 13 * USD);
+    assert!(send(&mut env.svm, &[ix], &admin, &[&admin]).is_err());
+
+    // Partial, then everything.
+    let ix = sweep_ix(&env, admin.pubkey(), fees, treasury, 2 * USD);
+    send(&mut env.svm, &[ix], &admin, &[&admin]).unwrap();
+    assert_eq!(token_amount(&env, treasury), 2 * USD);
+    env.svm.expire_blockhash();
+    let ix = sweep_ix(&env, admin.pubkey(), fees, treasury, 0);
+    send(&mut env.svm, &[ix], &admin, &[&admin]).unwrap();
+    assert_eq!(token_amount(&env, treasury), 12 * USD);
+    assert_eq!(token_amount(&env, fees), 0);
+    assert_eq!(token_amount(&env, theirs), 0);
+}
