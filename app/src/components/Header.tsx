@@ -17,6 +17,7 @@ const NAV = [
   { href: "/cover", label: "Crash cover" },
   { href: "/fear30", label: "How FEAR30 works" },
   { href: "/proof", label: "Proof" },
+  { href: "/tutorial", label: "Learn" },
 ];
 
 export function Header() {

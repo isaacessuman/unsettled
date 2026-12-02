@@ -5,7 +5,7 @@ import { Mark } from "./Logo";
 
 const COLS = [
   { h: "Product", l: [["Hedge my LP", "/hedge"], ["Trade FEAR30", "/trade"], ["Crash cover", "/cover"]] },
-  { h: "Learn", l: [["How FEAR30 works", "/fear30"], ["Proof", "/proof"], ["Developers & API", "/developers"]] },
+  { h: "Learn", l: [["Tutorial", "/tutorial"], ["How FEAR30 works", "/fear30"], ["Proof", "/proof"], ["Developers & API", "/developers"]] },
 ] as const;
 
 export function Footer() {
