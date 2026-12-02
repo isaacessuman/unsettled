@@ -49,6 +49,9 @@ Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
 - **FEAR30 as a public feed.** Other Solana programs can read the index for free with
   `unsettled::feed::read_fear30`, which checks owner, address and freshness; also served as
   JSON at `/api/fear30`. See [docs/FEED.md](docs/FEED.md).
+- **Free public API.** No key, CORS open, 60 requests a minute per IP: `/api/fear30`,
+  `/api/fear30/history`, `/api/ladders` (SOL crash odds by strike and date) and `/api/perp`
+  (book, funding, open interest). Documented on the app's `/developers` page.
 - **Hedge my LP.** Enter your LP value and range; the app sizes a long FEAR30 position
   that offsets the position's sensitivity to volatility, and opens it in one tap.
 
@@ -115,6 +118,7 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 | Crash cover: buy, sell and claim on our pm-AMM ladder markets, plus Big move and Range bundles | Real |
 | Crash cover as Blinks (`/actions.json`, `/api/actions/cover`) | Real; tested end to end on the fork. Unfurling on X needs the live domain registered with Dialect |
 | FEAR30 public feed (`unsettled::feed`, `/api/fear30`, [docs/FEED.md](docs/FEED.md)) | Real, tested |
+| Public API (`/api/fear30/history`, `/api/ladders`, `/api/perp`, `/developers`) | Real |
 | Gasless trading (`/api/sponsor` pays fees for Unsettled transactions and trades on our pm-AMM markets) | Real |
 | Email and passkey login (Turnkey embedded wallets) | Real |
 | Protocol revenue: half of perp taker fees + pm-AMM creator fees, withdrawable by the admin (`withdraw_protocol_fees`, `sweep_fees`) and never from trader collateral or insurance | Real |

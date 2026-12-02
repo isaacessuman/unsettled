@@ -88,4 +88,6 @@ const updatedAt = Number(d.readBigInt64LE(24));
 { "fear30": 82.48, "fear30Ema": 84.19, "solUsd": 73.55, "updatedAt": 1796175257, "ageSecs": 2, "stale": false, "depthUsd": 4074.3, "account": "E3Ei4b…", "program": "9oLrCa…" }
 ```
 
+More endpoints (history, crash odds by strike, the perp's book) are listed on the app's `/developers` page. All are free, keyless and limited to 60 requests a minute per IP.
+
 The HTTP endpoint is a convenience. For anything that moves money, read the account itself.

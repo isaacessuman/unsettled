@@ -138,6 +138,7 @@ const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[
   { what: "Big move and Range", status: "real", note: "Two ladder strikes bought together, one approval. Each leg is its own pm-AMM swap, because two swaps need more compute than one Solana transaction allows." },
   { what: "Crash cover Blinks", status: "real", note: "Every strike is a Solana Action: a shared link becomes a buy button in wallets and on X. Unfurling on X needs the live domain registered with Dialect." },
   { what: "FEAR30 public feed", status: "real", note: "Any Solana program can read the index for free with unsettled::feed::read_fear30 (checks owner, address, freshness). Also at /api/fear30." },
+  { what: "Public API", status: "real", note: "Free and keyless: FEAR30, its history, SOL crash odds by strike and the perp's book, rate-limited per IP. See /developers." },
   { what: "Gasless trading", status: "real", note: "Our server pays the network fee for Unsettled transactions and trades on our own pm-AMM markets; you still sign every one. On whenever a fee-payer key is configured." },
   { what: "Email and passkey login", status: "real", note: "Turnkey embedded wallets: each user gets their own Solana key, held in secure enclaves. Neither Turnkey nor Unsettled can sign alone, and users can export the key." },
 ];

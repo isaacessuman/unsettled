@@ -8,7 +8,7 @@ export function Footer() {
           <Mark className="size-4 text-faint" /> Unsettled is experimental software built for the Solana Perps &amp; Prediction Markets hackathon. Not financial advice.
         </span>
         <span className="sm:ml-auto">
-          Index from <span className="text-muted">PREDICT pm-AMM</span> · Settled by <span className="text-muted">Pyth</span> · Fully on-chain
+          <a href="/developers" className="text-muted hover:text-bone">Developers &amp; API</a> · Index from <span className="text-muted">PREDICT pm-AMM</span> · Settled by <span className="text-muted">Pyth</span> · Fully on-chain
         </span>
       </div>
     </footer>

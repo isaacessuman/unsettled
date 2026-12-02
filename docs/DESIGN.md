@@ -418,3 +418,14 @@ Tests: 18 unit + 10 ladder (2 ignored) + 5 perp. Binary 386,408 bytes (≈1.96 S
   wrong address, wrong discriminator, stale and never-updated refused.
 
 Tests: 20 unit + 10 ladder (2 ignored) + 5 perp.
+
+## Build log: free public API (Dec 1)
+
+No API keys: the data is public on-chain, so keys would gate nothing and only slow adoption.
+`app/src/lib/publicApi.ts` gives every endpoint open CORS, a per-IP limit (60/min,
+`PUBLIC_API_PER_MIN`) and shared server caches (one snapshot read per 5 s, history per 60 s), so
+RPC cost doesn't grow with traffic. Endpoints: `/api/fear30`, `/api/fear30/history?hours=` (1–168,
+rebuilt from index logs, up to 2,000 signatures), `/api/ladders` (probability below, implied vol and
+pool size per strike), `/api/perp` (aggregated book, mark, funding, OI and cap, fees, margin,
+insurance). `/developers` documents them; footer and FEAR30 page link to it. Burst test: 429 after
+60 requests in a minute. Paid keys (higher limits, SLA) only if real traffic shows up after launch.

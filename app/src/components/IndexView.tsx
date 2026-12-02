@@ -126,7 +126,7 @@ export function IndexView() {
             </p>
             <p>
               Rust: <code className="text-bone">unsettled::feed::read_fear30(&amp;index, now, 1_800)</code> checks the owner, address and freshness for you.
-              HTTP: <a href="/api/fear30" className="underline decoration-graphite underline-offset-2 hover:text-bone">/api/fear30</a>.
+              HTTP: <a href="/developers" className="underline decoration-graphite underline-offset-2 hover:text-bone">free public API</a>.
             </p>
           </div>
           <div className="space-y-2 rounded-xl border border-graphite bg-ink p-3 text-xs">
