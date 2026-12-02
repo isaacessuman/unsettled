@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Card } from "@/components/ui";
+import { PageHero } from "@/components/PageHero";
 
 export const metadata: Metadata = {
   title: "Developers",
@@ -33,32 +34,44 @@ const ENDPOINTS = [
 ];
 
 const Code = ({ children }: { children: string }) => (
-  <pre className="num overflow-x-auto rounded-xl border border-graphite bg-ink p-3 text-[12px] leading-relaxed text-bone">{children}</pre>
+  <pre className="num overflow-x-auto rounded-xl border border-graphite bg-ink/80 p-4 text-[12.5px] leading-relaxed text-bone/90">{children}</pre>
 );
 
 export default function DevelopersPage() {
   return (
-    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
-      <p className="text-[11px] uppercase tracking-[0.12em] text-signal">Developers</p>
-      <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Build on Solana&apos;s fear gauge.</h1>
-      <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted">
-        Everything Unsettled knows is public: implied volatility, crash odds by strike and date, and the perp&apos;s book. Use it for dashboards, bots, risk
-        models, research or your own protocol. Free, no key, no sign-up.
-      </p>
-
-      <Card title="HTTP API" className="mt-8">
-        <div className="space-y-6 p-4 sm:p-5">
-          <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-faint">
-            <span>JSON over GET</span>
-            <span>CORS open</span>
-            <span>60 requests a minute per IP</span>
-            <span>Refreshed every 5–60 s</span>
-          </div>
+    <div>
+      <PageHero
+        art="developers"
+        eyebrow="Developers"
+        title="Build on Solana's fear gauge."
+        sub="Everything Unsettled knows is public: implied volatility, crash odds by strike and date, and the perp's book. Use it for dashboards, bots, risk models, research or your own protocol. Free, no key, no sign-up."
+      >
+        <div className="flex flex-wrap gap-2 text-[13px]">
+          {["JSON over GET", "CORS open", "60 requests a minute per IP", "Refreshed every 5–60 s"].map((t) => (
+            <span key={t} className="rounded-full border border-graphite bg-ink/50 px-3 py-1 text-muted backdrop-blur">{t}</span>
+          ))}
+        </div>
+      </PageHero>
+      <div className="mx-auto grid max-w-[1400px] gap-10 px-4 pt-12 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <nav aria-label="On this page" className="hidden lg:block">
+        <div className="sticky top-24 space-y-1 text-sm">
+          <p className="eyebrow mb-3 !text-faint">On this page</p>
           {ENDPOINTS.map((e) => (
-            <div key={e.path} className="space-y-2">
+            <a key={e.path} href={`#${e.path.split("?")[0].replaceAll("/", "-").slice(1)}`} className="num block truncate py-1 text-muted hover:text-bone">{e.path.split("?")[0]}</a>
+          ))}
+          <a href="#feed" className="block py-1 text-muted hover:text-bone">On-chain feed</a>
+          <a href="#blinks" className="block py-1 text-muted hover:text-bone">Blinks</a>
+          <a href="#fair-use" className="block py-1 text-muted hover:text-bone">Fair use</a>
+        </div>
+      </nav>
+      <div className="min-w-0 max-w-4xl">
+      <Card title="HTTP API">
+        <div className="space-y-6 p-4 sm:p-5">
+          {ENDPOINTS.map((e) => (
+            <div key={e.path} id={e.path.split("?")[0].replaceAll("/", "-").slice(1)} className="scroll-mt-24 space-y-2.5">
               <div className="flex flex-wrap items-baseline gap-2">
-                <span className="rounded-md bg-raise px-1.5 py-0.5 text-[11px] font-medium text-signal">GET</span>
-                <a href={e.path} className="num text-sm text-bone underline decoration-graphite underline-offset-2 hover:text-signal">
+                <span className="rounded-md border border-signal/40 px-1.5 py-0.5 font-mono text-[11px] font-medium text-signal">GET</span>
+                <a href={e.path} className="num text-[15px] text-bone underline decoration-graphite underline-offset-2 hover:text-signal">
                   {e.path}
                 </a>
               </div>
@@ -70,7 +83,7 @@ export default function DevelopersPage() {
         </div>
       </Card>
 
-      <Card title="On-chain feed, for Solana programs" className="mt-4">
+      <Card id="feed" title="On-chain feed, for Solana programs" className="mt-5 scroll-mt-24">
         <div className="space-y-3 p-4 text-sm leading-relaxed text-muted sm:p-5">
           <p>
             Programs shouldn&apos;t trust an HTTP API. Read the index account directly: free, no CPI. The helper checks the owner, the address and how fresh the
@@ -84,7 +97,7 @@ let max_ltv_bps = if fear.ema_bps > 12_000 { 5_000 } else { 7_000 };`}</Code>
         </div>
       </Card>
 
-      <Card title="Blinks: Crash cover anywhere" className="mt-4">
+      <Card id="blinks" title="Blinks: Crash cover anywhere" className="mt-5 scroll-mt-24">
         <div className="space-y-3 p-4 text-sm leading-relaxed text-muted sm:p-5">
           <p>
             Every Crash cover strike is a Solana Action. Share a <span className="num text-bone">/cover?market=…&amp;side=yes</span> link, or call the action
@@ -95,13 +108,15 @@ POST /api/actions/cover?market=…&side=yes&amount=25  { "account": "<buyer>" } 
         </div>
       </Card>
 
-      <Card title="Fair use" className="mt-4">
+      <Card id="fair-use" title="Fair use" className="mt-5 scroll-mt-24">
         <ul className="list-disc space-y-1.5 p-4 pl-9 text-sm leading-relaxed text-muted sm:p-5 sm:pl-10">
           <li>Use it for anything, commercial included. A credit (&quot;data: Unsettled&quot;) is appreciated, not required.</li>
           <li>No guarantees on uptime or accuracy. For anything that moves money, read the chain yourself.</li>
           <li>Need more than 60 a minute? Cache on your side, or run the open-source app against your own RPC.</li>
         </ul>
       </Card>
+      </div>
+      </div>
     </div>
   );
 }

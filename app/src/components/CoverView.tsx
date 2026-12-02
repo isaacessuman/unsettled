@@ -12,6 +12,7 @@ import type { LadderState, StrikeRow } from "@/lib/chain";
 import { useWalletModal } from "./WalletModal";
 import { Button, Card, Field, Row, Segmented, Skeleton } from "./ui";
 import { CoverBundle, type BundleKind } from "./CoverBundle";
+import { PageHero } from "./PageHero";
 
 const SLIPPAGE = 0.02;
 const MIN_LEFT_SECS = 90; // markets this close to expiry aren't offered (The Roll is 6 min)
@@ -216,16 +217,22 @@ export function CoverView() {
   const price = strike?.probBelow === null || strike?.probBelow === undefined ? null : side === "yes" ? strike.probBelow : 1 - strike.probBelow;
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
-      <p className="text-[11px] uppercase tracking-[0.12em] text-signal">Crash cover</p>
-      <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Get paid if SOL crashes.</h1>
-      <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted">
-        Each contract pays <span className="text-bone">$1</span> if SOL settles below the price you pick on the date, and nothing otherwise. Prices are live
-        odds from PREDICT pm-AMM markets, settled by Pyth. The same markets set FEAR30, so every trade here sharpens the index.
-      </p>
-
-      <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-        <div className="w-full sm:w-auto sm:min-w-[380px]">
+    <div>
+      <PageHero
+        art="cover"
+        flip
+        eyebrow="Crash cover"
+        title="Get paid if SOL crashes."
+        sub={
+          <p>
+            Each contract pays <span className="text-bone">$1</span> if SOL settles below the price you pick on the date, and nothing otherwise. Prices are live
+            odds from PREDICT pm-AMM markets, settled by Pyth. The same markets set FEAR30, so every trade here sharpens the index.
+          </p>
+        }
+      />
+      <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
+      <div className="mt-10 flex flex-wrap items-center justify-between gap-3">
+        <div className="w-full sm:w-auto sm:min-w-[420px]">
           <Segmented
             value={mode}
             onChange={setMode}
@@ -237,12 +244,12 @@ export function CoverView() {
           />
         </div>
         {live.length > 1 && (
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-2">
             {live.map((l) => (
               <button
                 key={l.id}
                 onClick={() => (setLadderId(l.id), setMarketAddr(null))}
-                className={`rounded-md px-2 py-1 text-[11px] ${l.id === ladder?.id ? "bg-raise text-bone" : "text-faint hover:text-bone"}`}
+                className={`rounded-lg border px-3 py-1.5 text-[13px] transition ${l.id === ladder?.id ? "border-signal/60 bg-signal/[0.06] text-bone" : "border-graphite text-muted hover:text-bone"}`}
               >
                 {fmtDate(l.expiryTs)}
               </button>
@@ -258,7 +265,7 @@ export function CoverView() {
           <p className="mt-6 text-sm text-muted">{snap ? "No ladder is open right now. The keeper opens new ones; check back shortly." : "Loading…"}</p>
         )
       ) : (
-      <div className="mt-4 grid gap-4 lg:grid-cols-[1.25fr_1fr]">
+      <div className="mt-5 grid gap-5 lg:grid-cols-[1.3fr_1fr]">
         <Card title="Pick your cover">
           <div className="p-4 sm:p-5">
             <Segmented
@@ -279,7 +286,7 @@ export function CoverView() {
                   <span>Settles {fmtDate(ladder.expiryTs)} · {left(ladder.expiryTs - now)} left</span>
                   <span className="num">SOL now {snap.spotMicro ? fmtUsd(snap.spotMicro / 1e6) : "—"}</span>
                 </div>
-                <ul className="mt-2 divide-y divide-graphite overflow-hidden rounded-xl border border-graphite">
+                <ul className="mt-3 space-y-1.5">
                   {strikes.map((s) => {
                     const chance = side === "yes" ? s.probBelow! : 1 - s.probBelow!;
                     const drop = snap.spotMicro ? (s.strikeMicro / snap.spotMicro - 1) * 100 : null;
@@ -289,18 +296,24 @@ export function CoverView() {
                         <button
                           onClick={() => setMarketAddr(s.market)}
                           aria-pressed={active}
-                          className={`flex w-full items-center gap-3 px-4 py-3 text-left transition ${active ? "bg-raise" : "hover:bg-raise/50"}`}
+                          className={`flex w-full items-center gap-4 rounded-xl border px-4 py-3.5 text-left transition ${active ? (side === "yes" ? "border-alert/60 bg-alert/[0.06]" : "border-signal/60 bg-signal/[0.06]") : "border-transparent hover:border-graphite hover:bg-raise/40"}`}
                         >
-                          <span className={`size-2 shrink-0 rounded-full ${active ? (side === "yes" ? "bg-alert" : "bg-signal") : "bg-graphite"}`} />
-                          <span className="flex-1">
-                            <span className="block text-sm font-medium">
+                          <span className={`grid size-5 shrink-0 place-items-center rounded-full border-2 ${active ? (side === "yes" ? "border-alert" : "border-signal") : "border-graphite"}`}>
+                            {active && <span className={`size-2 rounded-full ${side === "yes" ? "bg-alert" : "bg-signal"}`} />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-lg font-semibold tracking-tight">
                               SOL {side === "yes" ? "below" : "above"} {usdK(s.strikeMicro)}
                             </span>
                             <span className="num block text-xs text-faint">{drop === null ? "" : `${drop > 0 ? "+" : ""}${drop.toFixed(1)}% from now`}</span>
                           </span>
-                          <span className="text-right">
-                            <span className="num block text-sm text-bone">{(chance * 100).toFixed(1)}%</span>
-                            <span className="num block text-xs text-faint">{chance > 0 ? `${(1 / chance).toFixed(1)}× payout` : "—"}</span>
+                          <span className="w-24 text-right">
+                            <span className={`num block text-lg ${active ? (side === "yes" ? "text-alert" : "text-signal") : "text-bone"}`}>{(chance * 100).toFixed(1)}%</span>
+                            <span className="block text-[11px] text-faint">cover price</span>
+                          </span>
+                          <span className="hidden w-24 border-l border-graphite text-right sm:block">
+                            <span className="num block text-lg text-bone">{chance > 0 ? `${(1 / chance).toFixed(2)}×` : "—"}</span>
+                            <span className="block text-[11px] text-faint">payout if right</span>
                           </span>
                         </button>
                       </li>
@@ -329,7 +342,7 @@ export function CoverView() {
                   </span>
                 )}
               </div>
-              <div className="mt-1 text-lg font-medium">{pick ? label(pick, side) : "—"}</div>
+              <div className="mt-1 text-2xl font-semibold tracking-tight">{pick ? label(pick, side) : "—"}</div>
             </div>
             <Field
               label="You pay"
@@ -341,10 +354,14 @@ export function CoverView() {
             />
             <div className="flex gap-2">
               {PRESETS.map((p) => (
-                <button key={p} onClick={() => setAmountStr(String(p))} className="num flex-1 rounded-lg border border-graphite py-1.5 text-xs text-muted hover:text-bone">
+                <button key={p} onClick={() => setAmountStr(String(p))} className={`num flex-1 rounded-lg border py-2 text-sm transition ${Number(amountStr) === p ? "border-signal/60 bg-signal/[0.06] text-bone" : "border-graphite text-muted hover:text-bone"}`}>
                   ${p}
                 </button>
               ))}
+            </div>
+            <div className="flex items-end justify-between rounded-xl border border-graphite bg-ink/50 px-4 py-4">
+              <span className="text-sm text-muted">Pays if right</span>
+              <span className={`num text-[40px] font-medium leading-none tracking-[-0.03em] ${payout ? "text-signal" : "text-faint"}`}>{payout === null ? (fresh?.err ? "—" : "…") : fmtUsd(payout)}</span>
             </div>
             <div className="rounded-xl border border-graphite p-3">
               <Row k="Pays out if right" v={payout === null ? (fresh?.err ? "—" : "…") : fmtUsd(payout)} tone={payout ? "signal" : undefined} />
@@ -376,7 +393,12 @@ export function CoverView() {
       </div>
       )}
 
-      <Card className="mt-4" title="Your cover" right={<span className="text-[11px] text-faint">{connected ? `${positions.length} open` : ""}</span>}>
+      <section className="mt-16 grid gap-8 border-t border-graphite/70 pt-12 lg:grid-cols-[320px_minmax(0,1fr)]">
+      <div>
+        <h2 className="display text-[44px] sm:text-[56px]">Your cover</h2>
+        <p className="mt-3 text-muted">{connected ? `${positions.length} open position${positions.length === 1 ? "" : "s"}.` : "Your active crash cover positions."}</p>
+      </div>
+      <Card>
         {!connected ? (
           <p className="p-5 text-sm text-muted">Connect a wallet to see your cover.</p>
         ) : positions.length === 0 ? (
@@ -416,6 +438,8 @@ export function CoverView() {
           </ul>
         )}
       </Card>
+      </section>
+      </div>
     </div>
   );
 }

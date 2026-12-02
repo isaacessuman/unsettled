@@ -5,13 +5,15 @@ import { useActions } from "@/lib/actions";
 import { explorerAccount, INDEX_PDA } from "@/lib/config";
 import type { LadderState } from "@/lib/chain";
 import { fmtMicro } from "@/lib/math";
-import { Button, Card, Num, Stat, Usd } from "./ui";
+import { Button, Card, Num, Usd } from "./ui";
 import { SvivCompare } from "./SvivCompare";
 import { useWalletModal } from "./WalletModal";
+import { PageHero } from "./PageHero";
 
-const RESOLVE_WINDOW = 120; // programs/unsettled/src/constants.rs
-const FALLBACK_AFTER = 3_600;
-const MIN_SECS_IN_INDEX = 3_600;
+// Mirrors programs/unsettled/src/constants.rs
+const RESOLVE_WINDOW = 60; // RESOLVE_WINDOW_SECS (push feed)
+const FALLBACK_AFTER = 86_400; // FALLBACK_AFTER_SECS
+const MIN_SECS_IN_INDEX = 86_400; // MIN_SECS_TO_EXPIRY
 
 function countdown(secs: number) {
   if (secs >= 86_400) return `${(secs / 86_400).toFixed(1)} days`;
@@ -48,40 +50,39 @@ export function IndexView() {
   const settled = (snap?.ladders ?? []).filter((l) => l.settled).reverse();
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 py-10 sm:px-6">
-      <div className="max-w-2xl">
-        <p className="text-xs uppercase tracking-[0.12em] text-signal">How FEAR30 works</p>
-        <h1 className="mt-2 text-4xl font-semibold tracking-tight">Every number, straight from the chain.</h1>
-        <p className="mt-3 leading-relaxed text-muted">
-          FEAR30 is SOL&apos;s expected volatility over the next 30 days, as a yearly percentage. It&apos;s computed by a permissionless on-chain crank from the markets below. Nothing here comes from our servers.
-        </p>
-      </div>
-
-      <div className="mt-8 grid gap-3 md:grid-cols-4">
+    <div>
+      <PageHero
+        art="fear30"
+        eyebrow="How FEAR30 works"
+        title="Every number, straight from the chain."
+        sub="FEAR30 is SOL's expected volatility over the next 30 days, as a yearly percentage. It's computed by a permissionless on-chain crank from the markets below. Nothing here comes from our servers."
+      />
+      <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
+      <ol className="mt-12 grid gap-px overflow-hidden rounded-2xl border border-graphite/80 bg-graphite/80 md:grid-cols-4">
         {STEPS.map((s, i) => (
-          <div key={s.t} className="rounded-2xl border border-graphite bg-panel p-5">
-            <span className="num text-xs text-signal">0{i + 1}</span>
-            <h3 className="mt-2 font-semibold">{s.t}</h3>
-            <p className="mt-1.5 text-[13px] leading-relaxed text-muted">{s.b}</p>
-          </div>
+          <li key={s.t} className="bg-panel p-6">
+            <span className="num grid size-8 place-items-center rounded-lg border border-signal/40 text-sm text-signal">{i + 1}</span>
+            <h3 className="mt-5 text-lg font-semibold tracking-tight">{s.t}</h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted">{s.b}</p>
+          </li>
         ))}
-      </div>
+      </ol>
 
-      <div className="mt-4 rounded-2xl border border-graphite bg-panel p-5">
-        <div className="grid gap-5 sm:grid-cols-3 lg:grid-cols-6">
-          <Stat label="FEAR30 (raw)"><Num value={idx ? idx.fear30Bps / 100 : null} /></Stat>
-          <Stat label="FEAR30 (smoothed)"><Num value={idx ? idx.emaBps / 100 : null} className="text-signal" /></Stat>
-          <Stat label="SOL at last update"><Usd micro={idx?.spotMicro} /></Stat>
-          <Stat label="Strikes used"><span className="num">{idx?.strikesUsed ?? "—"}</span></Stat>
-          <Stat label="Ladder liquidity"><Usd micro={idx?.depthMicro} dp={0} /></Stat>
-          <Stat label="Updates"><span className="num">{idx?.updateCount.toLocaleString() ?? "—"}</span></Stat>
+      <div className="mt-10 border-y border-graphite/70 py-8">
+        <div className="grid grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-6">
+          <BigNum label="FEAR30 (raw)"><Num value={idx ? idx.fear30Bps / 100 : null} /></BigNum>
+          <BigNum label="FEAR30 (smoothed)"><Num value={idx ? idx.emaBps / 100 : null} className="text-signal" /></BigNum>
+          <BigNum label="SOL at last update"><Usd micro={idx?.spotMicro} /></BigNum>
+          <BigNum label="Strikes used"><span className="num">{idx?.strikesUsed ?? "—"}</span></BigNum>
+          <BigNum label="Ladder liquidity"><Usd micro={idx?.depthMicro} dp={0} /></BigNum>
+          <BigNum label="Updates"><span className="num">{idx?.updateCount.toLocaleString() ?? "—"}</span></BigNum>
         </div>
-        <p className="mt-4 border-t border-graphite pt-4 font-mono text-[12px] leading-relaxed text-muted">
+        <p className="mt-6 overflow-x-auto font-mono text-[12.5px] leading-relaxed text-muted">
           P(SOL<sub>T</sub> &lt; K) = Φ(d) &nbsp;·&nbsp; d = (r<sub>no</sub> − r<sub>yes</sub>) / (L₀·√(T − t)) &nbsp;·&nbsp; σ = (d + √(d² − 2·ln(K/S))) / √τ
         </p>
       </div>
 
-      <div className="mt-4">
+      <div className="mt-10">
         <SvivCompare />
       </div>
 
@@ -145,14 +146,15 @@ export function IndexView() {
           </div>
         </div>
       </Card>
+      </div>
     </div>
   );
 }
 
 /**
  * An expired ladder waiting for its Pyth settlement. Anyone can press Resolve:
- * the program accepts a Pyth SOL/USD price published in the 2 minutes after
- * expiry, or any later price once an hour has passed.
+ * the program accepts a Pyth SOL/USD price published in the minute after
+ * expiry, or any later price once a day has passed.
  */
 function ResolveCard({ l, now, pythTs, fear }: { l: LadderState; now: number; pythTs: number; fear: number | null }) {
   const { resolveLadder, connected } = useActions();
@@ -183,7 +185,7 @@ function ResolveCard({ l, now, pythTs, fear }: { l: LadderState; now: number; py
           <h3 className="mt-1.5 text-lg font-semibold">Settle it from Pyth. Anyone can.</h3>
           <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-muted">
             {open_} market{open_ === 1 ? "" : "s"} ask whether SOL ended below {l.strikes.map((s) => fmtMicro(s.strikeMicro, 0)).join(", ")}. The program reads the Pyth SOL/USD price and pays out YES or NO. No admin key, no oracle committee.
-            {fear !== null && <> FEAR30 stays at <span className="num text-bone">{fear.toFixed(2)}</span>: it only reads ladders with more than an hour left, so a settlement never jolts the index.</>}
+            {fear !== null && <> FEAR30 stays at <span className="num text-bone">{fear.toFixed(2)}</span>: it only reads ladders with more than a day left, so a settlement never jolts the index.</>}
           </p>
         </div>
         <div className="w-full space-y-2 sm:w-64">
@@ -201,7 +203,7 @@ function ResolveCard({ l, now, pythTs, fear }: { l: LadderState; now: number; py
                 : "Waiting for the first Pyth price after expiry…"
               : fallback
                 ? "Any Pyth price after expiry is accepted now"
-                : `2-minute window passed. Open to any later price in ${countdown(FALLBACK_AFTER - since)}`}
+                : `1-minute window passed. Open to any later price in ${countdown(FALLBACK_AFTER - since)}`}
           </p>
         </div>
       </div>
@@ -227,7 +229,7 @@ function LadderCard({ l, now, used, volBps, spotMicro }: { l: LadderState; now: 
             In FEAR30{volBps ? ` · ${(volBps / 100).toFixed(2)}` : ""}
           </span>
         ) : short ? (
-          <span className="rounded-full bg-graphite px-2 py-0.5 text-[11px] text-muted">Under 1 hour left · not in FEAR30</span>
+          <span className="rounded-full bg-graphite px-2 py-0.5 text-[11px] text-muted">Under 1 day left · not in FEAR30</span>
         ) : (
           <span className="rounded-full bg-graphite px-2 py-0.5 text-[11px] text-muted">Not used</span>
         )
@@ -268,7 +270,7 @@ function LadderCard({ l, now, used, volBps, spotMicro }: { l: LadderState; now: 
           <p className="mb-2 text-[11px] uppercase tracking-[0.08em] text-faint">Volatility smile</p>
           {short ? (
             <p className="text-sm leading-relaxed text-muted">
-              Minutes from expiry the prices sit near 0% or 100%, so implied volatility stops meaning anything. That&apos;s why ladders leave FEAR30 an hour before they settle.
+              Close to expiry the prices sit near 0% or 100%, so implied volatility stops meaning anything. That&apos;s why ladders leave FEAR30 a day before they settle.
             </p>
           ) : (
             <Smile l={l} spotMicro={spotMicro} />
@@ -301,5 +303,14 @@ function Smile({ l, spotMicro }: { l: LadderState; spotMicro: number }) {
         </g>
       ))}
     </svg>
+  );
+}
+
+function BigNum({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[13px] text-muted">{label}</p>
+      <div className="mt-2 truncate text-[28px] font-medium leading-none tracking-[-0.03em]">{children}</div>
+    </div>
   );
 }

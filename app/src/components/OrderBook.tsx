@@ -83,9 +83,9 @@ export function OrderBook({
       <div className="flex items-center justify-between border-b border-graphite px-2">
         <div className="flex" role="tablist">
           {(["book", "trades"] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`relative px-2.5 py-2 text-[12.5px] font-medium ${tab === t ? "text-bone" : "text-faint hover:text-muted"}`}>
+            <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`relative px-2.5 py-2.5 font-mono text-[11.5px] font-medium uppercase tracking-[0.08em] ${tab === t ? "text-bone" : "text-faint hover:text-muted"}`}>
               {t === "book" ? "Order book" : "Trades"}
-              {tab === t && <span className="absolute inset-x-2.5 -bottom-px h-px bg-bone" />}
+              {tab === t && <span className="absolute inset-x-2.5 -bottom-px h-[2px] bg-signal" />}
             </button>
           ))}
         </div>
@@ -105,7 +105,7 @@ export function OrderBook({
 
       {tab === "book" ? (
         <>
-          <div className="grid grid-cols-3 px-3 pb-1 pt-1.5 text-right text-[10.5px] text-faint">
+          <div className="t-label grid grid-cols-3 px-3 pb-1 pt-2 text-right">
             <span className="text-left">Price</span>
             <span>Size</span>
             <span>Total</span>
@@ -159,7 +159,7 @@ export function OrderBook({
 export function TradesList({ fills, mySlot }: { fills: Fill[]; mySlot: number }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="sticky top-0 grid grid-cols-[1fr_1fr_1fr] bg-panel px-3 pb-1 pt-1.5 text-right text-[10.5px] text-faint">
+      <div className="t-label sticky top-0 grid grid-cols-[1fr_1fr_1fr] bg-panel px-3 pb-1 pt-2 text-right">
         <span className="text-left">Price</span>
         <span>Size</span>
         <span>Time</span>

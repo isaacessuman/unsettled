@@ -56,6 +56,51 @@ body {
   background-size: 32px 32px;
 }
 
+
+/* ---- Editorial (C) type ---- */
+.display {
+  font-weight: 650;
+  letter-spacing: -0.045em;
+  line-height: 0.94;
+  text-wrap: balance;
+}
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-signal);
+}
+.lede {
+  font-size: 18px;
+  line-height: 1.55;
+  color: var(--color-muted);
+  text-wrap: pretty;
+}
+/* A soft lit edge on glass cards. */
+.glass {
+  background: linear-gradient(180deg, rgb(27 28 34 / 0.78), rgb(21 22 27 / 0.86));
+  box-shadow: inset 0 1px 0 rgb(242 240 234 / 0.05), 0 30px 80px -40px rgb(0 0 0 / 0.8);
+  backdrop-filter: blur(14px);
+}
+
+/* ---- Terminal (A) type ---- */
+.t-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-faint);
+}
+.t-title {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-bone);
+}
+
 ::selection {
   background: var(--color-signal);
   color: var(--color-ink);

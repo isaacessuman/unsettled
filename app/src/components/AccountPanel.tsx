@@ -223,10 +223,10 @@ export function AccountPanel() {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-1 overflow-x-auto border-b border-graphite px-2 [scrollbar-width:none]" role="tablist">
         {tabs.map((x) => (
-          <button key={x.k} role="tab" aria-selected={tab === x.k} onClick={() => setTab(x.k)} className={`relative shrink-0 px-2.5 py-2 text-[12.5px] font-medium ${tab === x.k ? "text-bone" : "text-faint hover:text-muted"}`}>
+          <button key={x.k} role="tab" aria-selected={tab === x.k} onClick={() => setTab(x.k)} className={`relative shrink-0 px-3 py-2.5 font-mono text-[11.5px] font-medium uppercase tracking-[0.08em] ${tab === x.k ? "text-bone" : "text-faint hover:text-muted"}`}>
             {x.label}
             {x.n ? <span className="num ml-1.5 rounded bg-raise px-1 text-[10.5px] text-muted">{x.n}</span> : null}
-            {tab === x.k && <span className="absolute inset-x-2.5 -bottom-px h-px bg-bone" />}
+            {tab === x.k && <span className="absolute inset-x-3 -bottom-px h-[2px] bg-signal" />}
           </button>
         ))}
       </div>
@@ -241,7 +241,7 @@ function Table({ head, children, headRight }: { head: string[]; children: React.
       <thead className="sticky top-0 bg-panel">
         <tr>
           {head.map((h, i) => (
-            <th key={i} className={`px-3 py-1.5 text-[10.5px] font-normal text-faint ${i === 0 ? "text-left" : "text-right"}`}>
+            <th key={i} className={`t-label px-3 py-2 font-normal ${i === 0 ? "text-left" : "text-right"}`}>
               {i === head.length - 1 && headRight ? <span className="flex justify-end">{headRight}</span> : h}
             </th>
           ))}
@@ -261,7 +261,7 @@ function SmallBtn({ children, onClick, disabled, strong }: { children: React.Rea
     <button
       onClick={onClick}
       disabled={disabled}
-      className={`rounded-md px-2 py-1 text-[11.5px] font-medium transition disabled:opacity-50 ${strong ? "bg-bone text-ink hover:bg-white" : "border border-graphite text-muted hover:border-bone/30 hover:text-bone"}`}
+      className={`rounded-sm px-2.5 py-1 font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] transition disabled:opacity-50 ${strong ? "border border-signal/70 text-signal hover:bg-signal hover:text-ink" : "border border-graphite text-muted hover:border-bone/40 hover:text-bone"}`}
     >
       {children}
     </button>

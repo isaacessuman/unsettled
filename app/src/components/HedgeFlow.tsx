@@ -9,6 +9,7 @@ import { concentration, fmtUsd, freeCollateral, hedgePlan, liquidationBps, notio
 import { Button, Card, Field, Num, Row, Segmented, Skeleton, Usd } from "./ui";
 import { ScenarioChart } from "./ScenarioChart";
 import { PositionCard } from "./PositionCard";
+import { PageHero } from "./PageHero";
 
 const RANGES = [
   { value: "full", label: "Full", pct: null },
@@ -104,19 +105,18 @@ export function HedgeFlow() {
   };
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 py-10 sm:px-6">
-      <div className="mb-8 max-w-2xl">
-        <p className="text-xs uppercase tracking-[0.12em] text-signal">Hedge my LP</p>
-        <h1 className="mt-2 text-4xl font-semibold tracking-tight">Protect your liquidity position from a volatility spike.</h1>
-        <p className="mt-3 leading-relaxed text-muted">
-          Tell us about your SOL-USDC position. We work out how much more it would lose if SOL gets wilder, and size a FEAR30 long that pays about the same.
-        </p>
-      </div>
-
+    <div>
+      <PageHero
+        art="hedge"
+        eyebrow="Hedge my LP"
+        title="Protect your LP from a volatility spike."
+        sub="Tell us about your SOL-USDC position. We work out how much more it would lose if SOL gets wilder, and size a FEAR30 long that pays about the same."
+      />
+      <div className="mx-auto max-w-[1400px] px-4 pt-10 sm:px-6">
       <div className="grid gap-5 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
         {/* Inputs */}
         <div className="space-y-5">
-          <Card title={<span><span className="num text-signal">1</span>&nbsp;&nbsp;Your position</span>}>
+          <Card title={<span className="flex items-center gap-3"><span className="num grid size-6 place-items-center rounded-md border border-signal/40 text-xs text-signal">1</span>Your position</span>}>
             <div className="space-y-4 p-4">
               <div>
                 <p className="mb-1.5 text-xs text-muted">Where is it?</p>
@@ -152,7 +152,7 @@ export function HedgeFlow() {
             </div>
           </Card>
 
-          <Card title={<span><span className="num text-signal">2</span>&nbsp;&nbsp;How much to hedge</span>}>
+          <Card title={<span className="flex items-center gap-3"><span className="num grid size-6 place-items-center rounded-md border border-signal/40 text-xs text-signal">2</span>How much to hedge</span>}>
             <div className="space-y-4 p-4">
               <div>
                 <p className="mb-1.5 flex justify-between text-xs text-muted">
@@ -194,8 +194,8 @@ export function HedgeFlow() {
             ) : (
               <div className="grid gap-0 xl:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="p-5 sm:p-6">
-                  <p className="text-xs uppercase tracking-[0.12em] text-faint">Your hedge</p>
-                  <p className="mt-2 text-3xl font-semibold tracking-tight">
+                  <p className="eyebrow">Your hedge</p>
+                  <p className="display mt-3 text-[44px] sm:text-[56px]">
                     Long <Num value={calc.plan.contracts} dp={0} className="text-signal" /> FEAR30
                   </p>
                   {calc.held > 0 && (
@@ -265,6 +265,7 @@ export function HedgeFlow() {
 
           <PositionCard compact />
         </div>
+      </div>
       </div>
     </div>
   );

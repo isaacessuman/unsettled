@@ -52,25 +52,23 @@ export function MarketBar() {
 
   return (
     <div className="flex items-stretch overflow-x-auto border-b border-graphite bg-panel [scrollbar-width:none]">
-      <div className="flex shrink-0 items-center gap-2.5 border-r border-graphite px-4 py-2">
-        <span className="grid size-8 place-items-center rounded-lg bg-ink ring-1 ring-graphite">
-          <Mark className="size-5" />
-        </span>
+      <div className="flex shrink-0 items-center gap-3 border-r border-graphite px-4 py-3">
+        <Mark className="size-6 text-signal" />
         <div>
-          <p className="flex items-center gap-1.5 text-[14px] font-semibold leading-tight">
+          <p className="flex items-center gap-2 text-[20px] font-bold leading-none tracking-tight">
             FEAR30-PERP
-            <span className="rounded bg-raise px-1 py-px text-[10px] font-medium text-muted">3×</span>
+            <span className="rounded-sm border border-graphite px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-muted">3×</span>
           </p>
-          <p className="text-[11px] leading-tight text-faint">SOL 30-day implied vol</p>
+          <p className="t-label mt-1.5">SOL volatility · 30d</p>
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-7 px-5 py-2 [&>*]:shrink-0">
+      <div className="flex shrink-0 items-stretch divide-x divide-graphite [&>*]:shrink-0 [&>*]:px-4 [&>*]:py-2.5">
         <div>
-          <p className="text-[10.5px] text-faint">Mark</p>
+          <p className="t-label">Mark</p>
           <Num
             value={mark ? mark / 100 : null}
-            className={`text-[18px] font-medium leading-tight transition-colors duration-300 ${tick === "up" ? "text-signal" : tick === "down" ? "text-alert" : "text-bone"}`}
+            className={`mt-0.5 block text-[20px] font-medium leading-tight transition-colors duration-300 ${tick === "up" ? "text-signal" : tick === "down" ? "text-alert" : "text-bone"}`}
           />
         </div>
         <Cell label="Index" hint="FEAR30 smoothed over ~15 minutes. Margin, liquidations and funding use this.">
@@ -145,11 +143,11 @@ function RiskChange({ p, cur }: { p: NonNullable<PerpState["pendingRisk"]>; cur:
 function Cell({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div>
-      <p className="flex items-center gap-1 text-[10.5px] text-faint">
+      <p className="t-label flex items-center gap-1">
         {label}
         {hint && <Tooltip text={hint} />}
       </p>
-      <div className="text-[12.5px] leading-tight text-bone">{children}</div>
+      <div className="mt-1 font-mono text-[14px] leading-tight text-bone">{children}</div>
     </div>
   );
 }

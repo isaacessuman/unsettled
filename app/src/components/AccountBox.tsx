@@ -50,7 +50,7 @@ export function AccountBox() {
   return (
     <div className="border-t border-graphite p-3">
       <div className="mb-2 flex items-center justify-between">
-        <p className="text-[12.5px] font-medium text-muted">Account</p>
+        <p className="t-title">Account</p>
         {IS_LOCAL && (
           <button onClick={faucet} className="text-[11px] text-faint hover:text-bone">+ Test USDC</button>
         )}

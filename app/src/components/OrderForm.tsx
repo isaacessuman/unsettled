@@ -156,15 +156,19 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   const verb = side === "buy" ? "Long" : "Short";
   return (
     <div className="flex flex-col">
+      <div className="flex items-center gap-3 border-b border-graphite px-3 py-2.5">
+        <span className="t-title">Order ticket</span>
+        <span className="t-label">FEAR30-PERP</span>
+      </div>
       {/* Side */}
-      <div className="grid grid-cols-2 gap-1 p-2">
+      <div className="grid grid-cols-2 gap-px p-2">
         {(["buy", "sell"] as const).map((s) => (
           <button
             key={s}
             onClick={() => setSide(s)}
             aria-pressed={side === s}
-            className={`rounded-lg py-2 text-[13px] font-semibold transition ${
-              side === s ? (s === "buy" ? "bg-signal text-ink" : "bg-alert text-ink") : "bg-raise/60 text-muted hover:text-bone"
+            className={`rounded-sm py-2.5 font-mono text-[12.5px] font-semibold uppercase tracking-[0.08em] transition ${
+              side === s ? (s === "buy" ? "bg-signal text-ink" : "bg-alert text-ink") : s === "buy" ? "border border-graphite text-signal/80 hover:text-signal" : "border border-graphite text-alert/80 hover:text-alert"
             }`}
           >
             {s === "buy" ? "Long" : "Short"}
@@ -175,9 +179,9 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
       {/* Type */}
       <div className="flex items-center gap-4 border-b border-graphite px-3 text-[12.5px]">
         {(["market", "limit"] as const).map((t) => (
-          <button key={t} onClick={() => setType(t)} aria-pressed={type === t} className={`relative py-2 font-medium ${type === t ? "text-bone" : "text-faint hover:text-muted"}`}>
+          <button key={t} onClick={() => setType(t)} aria-pressed={type === t} className={`relative py-2.5 font-mono text-[11.5px] font-medium uppercase tracking-[0.08em] ${type === t ? "text-bone" : "text-faint hover:text-muted"}`}>
             {t === "market" ? "Market" : "Limit"}
-            {type === t && <span className="absolute inset-x-0 -bottom-px h-px bg-bone" />}
+            {type === t && <span className="absolute inset-x-0 -bottom-px h-[2px] bg-signal" />}
           </button>
         ))}
         <span className="ml-auto flex items-center gap-1 rounded-md bg-raise px-1.5 py-0.5 text-[10.5px] text-muted">
@@ -308,7 +312,7 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
         ) : short && IS_LOCAL ? (
           <Button tone="bone" className="w-full" onClick={faucet}>Get test USDC</Button>
         ) : (
-          <Button tone={side === "buy" ? "signal" : "alert"} className="w-full py-2.5" disabled={blocked || short} onClick={submit}>
+          <Button tone={side === "buy" ? "signal" : "alert"} className="w-full rounded-sm py-3 font-mono uppercase tracking-[0.08em]" disabled={blocked || short} onClick={submit}>
             {busy ? "Confirm in wallet…" : short ? "Not enough USDC" : reduceOnly && !reducing ? "No position to reduce" : `${type === "market" ? "Market" : "Limit"} ${verb} ${qty.toLocaleString()}`}
           </Button>
         )}

@@ -3,12 +3,12 @@ import NumberFlow from "@number-flow/react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Tooltip } from "./Tooltip";
 
-export function Card({ children, className = "", title, right }: { children: ReactNode; className?: string; title?: ReactNode; right?: ReactNode }) {
+export function Card({ children, className = "", title, right, id }: { children: ReactNode; className?: string; title?: ReactNode; right?: ReactNode; id?: string }) {
   return (
-    <section className={`rounded-2xl border border-graphite bg-panel ${className}`}>
+    <section id={id} className={`rounded-2xl border border-graphite/80 bg-panel/90 shadow-[inset_0_1px_0_rgb(242_240_234/0.04)] ${className}`}>
       {title && (
-        <div className="flex items-center justify-between border-b border-graphite px-4 py-2.5">
-          <h2 className="text-[13px] font-medium text-muted">{title}</h2>
+        <div className="flex items-center justify-between border-b border-graphite/80 px-5 py-3.5">
+          <h2 className="text-sm font-medium text-bone">{title}</h2>
           {right}
         </div>
       )}

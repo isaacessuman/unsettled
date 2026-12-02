@@ -24,6 +24,7 @@ import type { Traction } from "@/lib/traction";
 // pm-AMM pays half of every ladder swap fee to the market creator: our wallet PDA.
 const LADDER_FEES = getAssociatedTokenAddressSync(USDC_MINT, WALLET_PDA, true);
 import { Card, Usd } from "./ui";
+import { PageHero } from "./PageHero";
 
 type Activity = { sig: string; time: number; ix: string; ok: boolean };
 
@@ -119,7 +120,7 @@ const ago = (now: number, t: number) => {
 };
 
 const TESTS = [
-  { n: "26", t: "Unit tests", b: "Matching, margin, funding, partial liquidation, reduce-only margin, triggers, the FEAR30 maths and the public feed reader, in programs/unsettled/src." },
+  { n: "29", t: "Unit tests", b: "Matching, margin, funding, partial liquidation, reduce-only margin, triggers, the FEAR30 maths and the public feed reader, in programs/unsettled/src." },
   { n: "20 × 1,500", t: "Random-trading fuzz", b: "20 seeds of 1,500 random orders, cancels, price moves, liquidations and TP/SL. After every step: vault covers every claim, open interest matches positions." },
   { n: "11", t: "Ladder tests on a VM", b: "Create, price, resolve at the exact expiry price (posted Hermes update or push feed), reject early, late or unverified prices, only the upgrade authority can initialise, admin-only fee sweep. Runs the real pm-AMM program." },
   { n: "6", t: "Perp tests on a VM", b: "Deposit → trade → funding → partial liquidation → withdraw end to end, a stranger firing your take-profit, 24 h timelocked risk changes, idle seats freed, and admin fee withdrawal that can't touch traders' money." },
@@ -178,24 +179,24 @@ export function ProofView() {
   ];
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 py-10 sm:px-6">
-      <div className="max-w-2xl">
-        <p className="text-xs uppercase tracking-[0.12em] text-signal">Proof</p>
-        <h1 className="mt-2 text-4xl font-semibold tracking-tight">Don&apos;t trust us. Check.</h1>
-        <p className="mt-3 leading-relaxed text-muted">
-          Every balance, price and trade here is read straight from Solana. This page shows where to look, checks the vault adds up right now, and says plainly what is real and what is still a demo.
-        </p>
-      </div>
-
-      <div className="mt-8 grid gap-4 lg:grid-cols-[1.1fr_1fr]">
+    <div>
+      <PageHero
+        art="proof"
+        side="left"
+        eyebrow="Proof"
+        title="Don't trust us. Check."
+        sub="Every balance, price and trade here is read straight from Solana. This page shows where to look, checks the vault adds up right now, and says plainly what is real and what is still a demo."
+      />
+      <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
+      <div className="mt-12 grid gap-5 lg:grid-cols-[1.1fr_1fr]">
         <Card title="Can the vault pay everyone?" right={<span className="text-[11px] text-faint">checked live, every 10s</span>}>
           <div className="p-5">
             <div className="flex items-center gap-3">
-              <span className={`grid size-10 place-items-center rounded-full text-lg ${surplus === null ? "bg-raise text-muted" : solvent ? "bg-signal/15 text-signal" : "bg-alert/15 text-alert"}`}>
+              <span className={`grid size-14 shrink-0 place-items-center rounded-full border-2 text-2xl ${surplus === null ? "border-graphite text-muted" : solvent ? "border-signal text-signal shadow-[0_0_24px_-4px_var(--color-signal)]" : "border-alert text-alert"}`}>
                 {surplus === null ? "…" : solvent ? "✓" : "!"}
               </span>
               <div>
-                <div className="text-lg font-medium">
+                <div className="text-2xl font-semibold tracking-tight">
                   {surplus === null ? "Checking…" : solvent ? "Yes. Every dollar owed is in the vault." : "Short. The vault holds less than it owes."}
                 </div>
                 <div className="text-sm text-muted">Vault USDC ≥ all collateral, realised P&amp;L, funding owed, insurance and fees.</div>
@@ -222,7 +223,7 @@ export function ProofView() {
           <ul className="divide-y divide-graphite">
             {TESTS.map((t) => (
               <li key={t.t} className="flex gap-4 px-5 py-3">
-                <span className="num w-24 shrink-0 text-lg text-bone">{t.n}</span>
+                <span className="num w-28 shrink-0 text-2xl tracking-tight text-bone">{t.n}</span>
                 <div>
                   <div className="text-sm font-medium">{t.t}</div>
                   <div className="text-xs leading-relaxed text-muted">{t.b}</div>
@@ -288,6 +289,7 @@ export function ProofView() {
             ))}
           </ul>
         </Card>
+      </div>
       </div>
     </div>
   );

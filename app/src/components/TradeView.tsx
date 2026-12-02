@@ -8,6 +8,7 @@ import { OrderBook } from "./OrderBook";
 import { OrderForm } from "./OrderForm";
 import { AccountBox } from "./AccountBox";
 import { AccountPanel } from "./AccountPanel";
+import { TerminalStatus } from "./TerminalStatus";
 
 /**
  * Trade terminal. One grid with named areas:
@@ -40,6 +41,7 @@ export function TradeView() {
   }, [mark, perp, slot]);
 
   return (
+    <>
     <div
       className={[
         "grid gap-px border-b border-graphite bg-graphite",
@@ -65,5 +67,7 @@ export function TradeView() {
         <AccountPanel />
       </section>
     </div>
+    <TerminalStatus />
+    </>
   );
 }
