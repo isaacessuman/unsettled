@@ -9,6 +9,7 @@ import { OrderForm } from "./OrderForm";
 import { AccountBox } from "./AccountBox";
 import { AccountPanel } from "./AccountPanel";
 import { TerminalStatus } from "./TerminalStatus";
+import { Arcade } from "./Arcade";
 
 /**
  * Trade terminal. One grid with named areas:
@@ -20,6 +21,7 @@ import { TerminalStatus } from "./TerminalStatus";
 export function TradeView() {
   const { snap, history, fills, slot } = useMarket();
   const [picked, setPicked] = useState<{ bps: number; n: number } | null>(null);
+  const [arcade, setArcade] = useState(false);
   const idx = snap?.index;
   const perp = snap?.perp;
   const mark = idx && perp ? markBps(perp, idx.emaBps) : null;
@@ -67,7 +69,8 @@ export function TradeView() {
         <AccountPanel />
       </section>
     </div>
-    <TerminalStatus />
+    <TerminalStatus arcadeOpen={arcade} onArcade={() => setArcade((a) => !a)} />
+    <Arcade open={arcade} onClose={() => setArcade(false)} />
     </>
   );
 }
