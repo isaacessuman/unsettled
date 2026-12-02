@@ -187,11 +187,25 @@ async function main() {
         console.warn("Hermes settle failed, trying the push feed:", e.message.slice(0, 160));
       }
     }
+    // Push feed: the price must be published inside [expiry, expiry + 60 s], or, after the 24 h
+    // fallback, within the last 60 s. Stamp it right before each resolve, never earlier in the tick.
+    const expiry = lad.expiryTs.toNumber();
     for (let i = 0; i < lad.strikeCount; i++) {
       if (!(lad.createdMask & (1 << i)) || lad.resolvedMask & (1 << i)) continue;
-      await program.methods.resolveLadderMarket(i)
-        .accountsPartial({ config, ladder: l, wallet, market: lad.markets[i], priceUpdate: PYTH_SOL_USD, pmAmmProgram: PM_AMM })
-        .rpc();
+      for (let attempt = 0; ; attempt++) {
+        const t = await now();
+        if (t < expiry) throw new Error("ladder not expired yet");
+        if (t > expiry + 58 && t - expiry < 86_400) throw new Error("missed the 60 s push window; the 24 h fallback will settle it");
+        await writePyth();
+        try {
+          await program.methods.resolveLadderMarket(i)
+            .accountsPartial({ config, ladder: l, wallet, market: lad.markets[i], priceUpdate: PYTH_SOL_USD, pmAmmProgram: PM_AMM })
+            .rpc();
+          break;
+        } catch (e) {
+          if (attempt >= 2) throw e;
+        }
+      }
     }
   };
 
@@ -322,6 +336,12 @@ async function main() {
       const idx = await crank();
       await quote(idx.fear30EmaBps);
       await enforce(idx.fear30EmaBps);
+      // Risk changes are timelocked; applying them is permissionless, so the keeper does it once due.
+      const pr = (await program.account.perp.fetch(perp)).pendingRisk;
+      if (pr.active === 1 && (await now()) >= pr.effectiveTs.toNumber()) {
+        await program.methods.applyRiskParams().accountsPartial({ perp }).rpc()
+          .then(() => console.log("applied queued risk params")).catch((e) => console.error("apply risk:", e.message));
+      }
       for (const l of ladders) {
         const lad = await program.account.ladder.fetch(l);
         const t = await now();
@@ -329,7 +349,7 @@ async function main() {
         const since = t - lad.expiryTs.toNumber();
         // Push feed: the program accepts its price up to 60 s after expiry; leave the first 15 s to
         // anyone pressing Resolve in the app. Hermes: the exact expiry price can be posted any time.
-        // After FALLBACK_AFTER_SECS (24 h) any post-expiry price is accepted, so a missed ladder still settles.
+        // After FALLBACK_AFTER_SECS (24 h) a fresh push price (last 60 s) is accepted, so a missed ladder still settles.
         const due = (SETTLE === "hermes" ? since >= 5 : since >= 15 && since <= 55) || since >= 86_400;
         if (open && due) {
           await resolveLadder(l).then(() => console.log(`settled ladder ${l.toBase58().slice(0, 6)} from Pyth`)).catch((e) => console.error("resolve:", e.message));

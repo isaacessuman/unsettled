@@ -19,6 +19,9 @@ export type Traction = {
 };
 
 const SIG_LIMIT = 1000;
+/** Hard caps on one scan, so a busy market can't turn /api/traction into thousands of RPC calls. */
+const MAX_MARKETS = 60;
+const MAX_TXS = 3000;
 const disc = (b: number[]) => Buffer.from(b).toString("hex");
 // Discriminators from the pm-AMM IDL (idls/pm_amm.json).
 const SWAP = disc([248, 198, 158, 145, 225, 117, 135, 200]);
@@ -67,7 +70,8 @@ export async function computeTraction(conn: Connection): Promise<Traction> {
   const markets = snap.ladders.flatMap((l) => l.strikes.filter((s) => s.created).map((s) => s.market));
   const marketSet = new Set(markets);
   const sigSet = new Set<string>();
-  for (const m of markets) {
+  if (markets.length > MAX_MARKETS) partial = true;
+  for (const m of markets.slice(0, MAX_MARKETS)) {
     const sigs = await conn.getSignaturesForAddress(new PublicKey(m), { limit: SIG_LIMIT }).catch(() => []);
     if (sigs.length === SIG_LIMIT) partial = true;
     for (const s of sigs) if (!s.err) sigSet.add(s.signature);
@@ -75,7 +79,8 @@ export async function computeTraction(conn: Connection): Promise<Traction> {
   const pmTraders = new Set<string>();
   const lps = new Set<string>();
   let swaps = 0, volumeMicro = 0, feesMicro = 0, creatorFeesMicro = 0, lpDeposits = 0;
-  for (const tx of await fetchTxs(conn, [...sigSet])) {
+  if (sigSet.size > MAX_TXS) partial = true;
+  for (const tx of await fetchTxs(conn, [...sigSet].slice(0, MAX_TXS))) {
     if (!tx?.meta || tx.meta.err) continue;
     const keys = tx.transaction.message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
     const ixs = [

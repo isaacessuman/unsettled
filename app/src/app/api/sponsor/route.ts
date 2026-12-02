@@ -4,6 +4,7 @@ import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction, Vers
 import { ASSOCIATED_TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import idl from "@/lib/idl/unsettled.json";
 import { RPC_URL, USDC_MINT } from "@/lib/config";
+import { clientIp } from "@/lib/publicApi";
 
 /**
  * Gasless trading: this server pays the Solana network fee for transactions the
@@ -11,13 +12,16 @@ import { RPC_URL, USDC_MINT } from "@/lib/config";
  * - an Unsettled instruction the trader signs (deposit, trade, withdraw, …);
  * - a pm-AMM swap or claim on a market Unsettled created (Crash cover);
  * - a USDC transfer out of the trader's own wallet (so email users can cash out);
- * - creating the trader's outcome-token account, or the recipient's USDC account;
+ * - creating the trader's outcome-token or USDC account, or the recipient's USDC account,
+ *   only when it doesn't exist yet;
  * - a compute-unit limit (never a priority fee).
  * The sponsor key only pays fees and capped rent; it never signs for anyone's money.
  *
  * Off unless FEE_PAYER_SECRET (a JSON byte array, server-only — never NEXT_PUBLIC)
  * is set. Keep that wallet topped up with a little SOL and nothing else: its balance
- * is the hard ceiling on what abuse can cost. Limits below are per server instance.
+ * is the hard ceiling on what abuse can cost. Limits below are per server instance:
+ * on serverless hosting each instance has its own, so before mainnet move them to a
+ * shared store (Vercel KV / Redis) and lower FEE_PAYER's balance to match.
  */
 
 const PROGRAM_ID = new PublicKey(idl.address);
@@ -45,6 +49,12 @@ const MIN_SEND_MICRO = 1_000_000;
 // so new accounts paid for by the sponsor are capped per trader and overall.
 const MAX_NEW_ACCOUNTS_PER_TRADER = num(process.env.SPONSOR_MAX_ACCOUNTS_PER_TRADER, 8);
 const MAX_NEW_ACCOUNTS_PER_HOUR = num(process.env.SPONSOR_MAX_ACCOUNTS_PER_HOUR, 40);
+// Plain USDC sends don't touch Unsettled, so they get their own, smaller budget and can
+// never use up the budget for trading.
+const MAX_SENDS_PER_TRADER_HOUR = num(process.env.SPONSOR_MAX_SENDS_PER_HOUR, 10);
+const MAX_SENDS_HOUR = num(process.env.SPONSOR_MAX_SENDS_TOTAL_PER_HOUR, 200);
+/** Budgets shared by everyone: never evicted when the map is trimmed. */
+const GLOBAL = new Set(["all", "a:all", "s:all"]);
 const RPC = process.env.SPONSOR_RPC_URL ?? RPC_URL;
 
 let sponsor: Keypair | null | undefined;
@@ -78,7 +88,14 @@ function reserve(limits: [string, number, number][]): (() => void) | null {
   if (!limits.every(([k, max, n]) => recent(k).length + n <= max)) return null;
   const now = Date.now();
   for (const [k, , n] of limits) if (n) buckets.set(k, [...recent(k), ...Array(n).fill(now)]);
-  if (buckets.size > 50_000) for (const k of [...buckets.keys()].slice(0, 10_000)) buckets.delete(k);
+  if (buckets.size > 50_000) {
+    // Drop the oldest per-trader/per-IP entries; the shared budgets must survive.
+    let drop = 10_000;
+    for (const k of buckets.keys()) {
+      if (drop-- <= 0) break;
+      if (!GLOBAL.has(k)) buckets.delete(k);
+    }
+  }
   return () => {
     for (const [k, , n] of limits) {
       const r = buckets.get(k);
@@ -87,6 +104,7 @@ function reserve(limits: [string, number, number][]): (() => void) | null {
         const j = r.lastIndexOf(now);
         if (j >= 0) r.splice(j, 1);
       }
+      if (!r.length) buckets.delete(k);
     }
   };
 }
@@ -102,8 +120,7 @@ export async function GET() {
 export async function POST(req: Request) {
   const s = getSponsor();
   if (!s) return bad("Gasless trading is off on this deployment", 501);
-  // Behind Vercel (or any proxy that overwrites these), the first forwarded address is the client.
-  const ip = req.headers.get("x-vercel-forwarded-for") || req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+  const ip = clientIp(req);
   if (!reserve([[`req:${ip}`, MAX_REQUESTS_PER_IP_HOUR, 1]])) return bad("Too many requests. Try again later or pay the fee yourself.", 429);
 
   let tx: Transaction;
@@ -130,6 +147,7 @@ export async function POST(req: Request) {
   const names: string[] = [];
   let seatDeposit = 0;
   let useful = 0;
+  let sends = 0;
   for (const ix of tx.instructions) {
     if (ix.programId.equals(COMPUTE_BUDGET)) {
       // Only a compute-unit limit (type 2). A priority fee (type 3) would be paid by us.
@@ -142,6 +160,7 @@ export async function POST(req: Request) {
       const [payer, ata, ataOwner, mint, , tokenProgram] = ix.keys.map((k) => k.pubkey);
       if (!payer.equals(s.publicKey) && !payer.equals(trader)) return bad("Unexpected rent payer");
       if (!tokenProgram.equals(TOKEN_PROGRAM_ID)) return bad("Unexpected token program");
+      if (atas.some((a) => a.ata.equals(ata))) return bad("Duplicate token-account creation");
       atas.push({ ata, mint, owner: ataOwner, payer });
       continue;
     }
@@ -177,6 +196,7 @@ export async function POST(req: Request) {
       if (dest.equals(traderUsdc)) return bad("Can't send to yourself");
       if (ix.data.length < 10 || ix.data.readBigUInt64LE(1) < BigInt(MIN_SEND_MICRO)) return bad("Sponsored sends start at $1");
       usdcRecipients.add(dest.toBase58());
+      sends++;
       useful++;
       continue;
     }
@@ -185,18 +205,28 @@ export async function POST(req: Request) {
   if (!useful) return bad("Nothing to sponsor");
   if (names.includes("register_trader") && seatDeposit < MIN_SEAT_DEPOSIT) return bad("A new seat needs a deposit of at least $1 in the same transaction");
 
-  // Book the budgets now, before any await; undo them if the transaction isn't sent.
-  // Every token account the sponsor would pay rent for counts, existing or not.
-  const newAccounts = atas.filter((a) => a.payer.equals(s.publicKey)).length;
+  // Only accounts that don't exist yet cost the sponsor rent, so only those count.
+  const conn = new Connection(RPC, "confirmed");
+  const paid = atas.filter((a) => a.payer.equals(s.publicKey));
+  let newAccounts = 0;
+  if (paid.length) {
+    const infos = await conn.getMultipleAccountsInfo(paid.map((a) => a.ata)).catch(() => null);
+    if (!infos) return bad("Network unavailable, try again", 503);
+    newAccounts = infos.filter((i) => !i).length;
+  }
+  // A send-only transaction (nothing for Unsettled) uses the separate send budget.
+  const sendOnly = sends > 0 && sends === useful;
+  // Book the budgets in one synchronous step; undo them if the transaction isn't sent.
   const undo = reserve([
     [`t:${owner}`, MAX_PER_TRADER_HOUR, 1],
     [`ip:${ip}`, MAX_PER_IP_HOUR, 1],
-    ["all", MAX_TOTAL_HOUR, 1],
+    sendOnly ? ["s:all", MAX_SENDS_HOUR, 1] : ["all", MAX_TOTAL_HOUR, 1],
+    [`s:${owner}`, MAX_SENDS_PER_TRADER_HOUR, sendOnly ? 1 : 0],
     [`a:${owner}`, MAX_NEW_ACCOUNTS_PER_TRADER, newAccounts],
     ["a:all", MAX_NEW_ACCOUNTS_PER_HOUR, newAccounts],
   ]);
   if (!undo) return bad("Too many sponsored transactions right now. Try again later or pay the fee yourself.", 429);
-  const res = await relay(s, tx, trader, pmMarkets, atas, usdcRecipients).catch(() => bad("Network unavailable, try again", 503));
+  const res = await relay(s, conn, tx, trader, pmMarkets, atas, usdcRecipients, names.includes("withdraw")).catch(() => bad("Network unavailable, try again", 503));
   // 200 = sent; 502 = we tried to send, so it may have landed. Anything else wasn't sent.
   if (res.status !== 200 && res.status !== 502) undo();
   return res;
@@ -204,11 +234,9 @@ export async function POST(req: Request) {
 
 type Ata = { ata: PublicKey; mint: PublicKey; owner: PublicKey; payer: PublicKey };
 
-async function relay(s: Keypair, tx: Transaction, trader: PublicKey, pmMarkets: PublicKey[], atas: Ata[], usdcRecipients: Set<string>): Promise<Response> {
-
-  // Token accounts: the trader's own outcome-token accounts on our markets, or the USDC
-  // account of a recipient the trader is paying in this transaction.
-  const conn = new Connection(RPC, "confirmed");
+async function relay(s: Keypair, conn: Connection, tx: Transaction, trader: PublicKey, pmMarkets: PublicKey[], atas: Ata[], usdcRecipients: Set<string>, withdrawing: boolean): Promise<Response> {
+  // Token accounts: the trader's own outcome-token accounts on our markets, the trader's
+  // USDC account when withdrawing to it, or the USDC account of a recipient being paid.
   const mints = new Set<string>();
   if (pmMarkets.length) {
     const infos = await conn.getMultipleAccountsInfo(pmMarkets).catch(() => null);
@@ -222,7 +250,8 @@ async function relay(s: Keypair, tx: Transaction, trader: PublicKey, pmMarkets: 
   for (const a of atas) {
     const outcome = a.owner.equals(trader) && mints.has(a.mint.toBase58());
     const recipient = a.mint.equals(USDC_MINT) && usdcRecipients.has(a.ata.toBase58());
-    if (!outcome && !recipient) return bad("Token accounts are sponsored only for ladder outcome tokens or a USDC recipient");
+    const ownUsdc = withdrawing && a.owner.equals(trader) && a.ata.equals(getAssociatedTokenAddressSync(USDC_MINT, trader));
+    if (!outcome && !recipient && !ownUsdc) return bad("Token accounts are sponsored only for ladder outcome tokens or a USDC recipient");
   }
 
   // 3. Sign as fee payer, simulate the exact bytes we will send (signatures checked), send.

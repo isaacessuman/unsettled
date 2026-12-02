@@ -52,7 +52,17 @@ async function settleWithHermes({ connection, kp, program, ladderAccount, ladder
     return out;
   });
   const txs = await tb.buildVersionedTransactions({ computeUnitPriceMicroLamports: Number(process.env.CU_PRICE_MICRO_LAMPORTS ?? 20_000) });
-  await receiver.provider.sendAll(txs, { skipPreflight: true, commitment: "confirmed" });
+  // Send one by one and keep going after a failure: the last transactions close the posted
+  // price accounts and return their rent, so they must go out even if a resolve fails.
+  let firstErr = null;
+  for (const t of txs) {
+    try {
+      await receiver.provider.sendAll([t], { skipPreflight: true, commitment: "confirmed" });
+    } catch (e) {
+      firstErr ??= e;
+    }
+  }
+  if (firstErr) throw firstErr;
   return publish;
 }
 

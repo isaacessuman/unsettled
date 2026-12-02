@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { BN, Program, type Idl } from "@anchor-lang/core";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type TransactionInstruction } from "@solana/web3.js";
+import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type Connection, type TransactionInstruction } from "@solana/web3.js";
 import idl from "./idl/unsettled.json";
 import { CONFIG_PDA, INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, PM_AMM_ID, PYTH_SOL_USD, RPC_URL, USDC_MINT, VAULT_PDA, WALLET_PDA } from "./config";
 import { PublicKey } from "@solana/web3.js";
@@ -17,9 +17,29 @@ export function sponsorKey() {
   sponsorCache ??= fetch("/api/sponsor")
     .then((r) => r.json())
     .then((j: { feePayer?: string | null }) => (j.feePayer ? new PublicKey(j.feePayer) : null))
-    .catch(() => null);
+    .catch(() => {
+      // A network blip shouldn't switch gasless off for the whole session: ask again in 30 s.
+      setTimeout(() => (sponsorCache = null), 30_000);
+      return null;
+    });
   return sponsorCache;
 }
+
+const isAtaCreate = (ix: TransactionInstruction) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID);
+/**
+ * Token accounts that already exist, among those `ixs` would create. Creation is only
+ * sent when needed: it keeps transactions small and doesn't spend the sponsor's
+ * account budget on accounts that cost nothing.
+ */
+async function existingAtas(conn: Connection, ixs: TransactionInstruction[]) {
+  const keys = ixs.filter(isAtaCreate).map((ix) => ix.keys[1].pubkey);
+  const have = new Set<string>();
+  if (!keys.length) return have;
+  const infos = await conn.getMultipleAccountsInfo(keys).catch(() => null);
+  infos?.forEach((info, i) => info && have.add(keys[i].toBase58()));
+  return have;
+}
+const pruneAtas = (ixs: TransactionInstruction[], have: Set<string>) => ixs.filter((ix) => !(isAtaCreate(ix) && have.has(ix.keys[1].pubkey.toBase58())));
 import { useMarket } from "./store";
 import { useToast } from "./toast";
 import { parseTx, type LadderState, type OrderState, type Snapshot } from "./chain";
@@ -195,7 +215,8 @@ export function useActions() {
     async (title: string, ixsFor: TransactionInstruction[] | ((payer: PublicKey) => TransactionInstruction[]), done: string | ((after: Snapshot | null) => string), units = 600_000) => {
       if (!owner) throw new Error("Connect a wallet first");
       // Some instructions (creating token accounts) name the fee payer, so they are built per payer.
-      const ixsWith = (payer: PublicKey) => (typeof ixsFor === "function" ? ixsFor(payer) : ixsFor);
+      const have = await existingAtas(connection, typeof ixsFor === "function" ? ixsFor(owner) : ixsFor);
+      const ixsWith = (payer: PublicKey) => pruneAtas(typeof ixsFor === "function" ? ixsFor(payer) : ixsFor, have);
       const ixs = ixsWith(owner);
       const id = toast.push({ kind: "pending", title, detail: "Confirm in your wallet…" });
       let sig: string | null = null;
@@ -273,9 +294,10 @@ export function useActions() {
       const sigs: string[] = [];
       try {
         const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+        const have = await existingAtas(connection, parts.flatMap((p) => p(owner)));
         const build = (payer: PublicKey) =>
           parts.map((p) => {
-            const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...p(payer));
+            const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...pruneAtas(p(payer), have));
             t.recentBlockhash = blockhash;
             t.feePayer = payer;
             return t;
@@ -339,6 +361,8 @@ export function useActions() {
   );
 
   /** Instructions that make sure the wallet has a trader slot; returns the slot to use. */
+  /** A new seat must be funded in the same transaction (the sponsor also requires it). */
+  const MIN_FIRST_DEPOSIT = 1_000_000;
   const ensureSlot = useCallback(async (): Promise<{ slot: number; ixs: TransactionInstruction[] }> => {
     if (!owner || !snap?.perp) throw new Error("Market not loaded");
     if (slot >= 0) return { slot, ixs: [] };
@@ -370,6 +394,7 @@ export function useActions() {
     (micro: number) =>
       guard("Deposit failed", async () => {
         const { slot: s, ixs } = await ensureSlot();
+        if (ixs.length && micro < MIN_FIRST_DEPOSIT) throw new Error("Your first deposit needs to be at least $1");
         return send("Depositing USDC", [...ixs, await depositIx(s, micro)], "Deposit confirmed");
       }),
     [ensureSlot, depositIx, send, guard],
@@ -395,6 +420,7 @@ export function useActions() {
     (side: Side, priceBps: number, qty: number, ioc: boolean, depositMicro = 0, label?: string, triggers?: { tpBps: number; slBps: number }) =>
       guard("Order failed", async () => {
       const { slot: s, ixs } = await ensureSlot();
+      if (ixs.length && depositMicro < MIN_FIRST_DEPOSIT) throw new Error("Your first trade needs a deposit of at least $1");
       if (depositMicro > 0) ixs.push(await depositIx(s, depositMicro));
       ixs.push(await orderIx(s, side, priceBps, qty, ioc));
       // TP/SL in the same transaction: the program checks them against the position the order just opened.

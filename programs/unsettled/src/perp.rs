@@ -182,6 +182,15 @@ impl Perp {
         eq.min(self.traders[slot].collateral as i128) - self.initial_margin(slot, index_bps)
     }
 
+    /// Would maker `m` still meet maintenance margin after a fill of `signed` (its own
+    /// signed qty) at `px`? Resting orders are only margined when placed, so a stale order
+    /// whose owner has since lost money must not fill into a deficit others would pay for.
+    fn maker_can_fill(&self, m: usize, signed: i128, px: i128, ix: i128) -> bool {
+        let pos = self.traders[m].position as i128 + signed;
+        let eq = self.equity(m, ix) + notional(signed, ix - px);
+        eq >= ceil_div(notional(pos.abs(), ix) * self.mm_bps as i128, BPS)
+    }
+
     fn apply_trade(&mut self, slot: usize, signed_qty: i128, price_bps: i128) -> Result<()> {
         let t = &mut self.traders[slot];
         let old = t.position as i128;
@@ -288,6 +297,11 @@ impl Perp {
             let px = maker.price_bps as i128;
             let m = maker.trader as usize;
             self.settle_funding(m);
+            if !self.maker_can_fill(m, -sign * fill as i128, px, risk.index_bps) {
+                // Under-margined maker: its order is cancelled instead of filled.
+                self.remove_order(maker_side, i);
+                continue;
+            }
             self.traders[m].last_active_ts = risk.now;
             self.apply_trade(s, sign * fill as i128, px)?;
             self.apply_trade(m, -sign * fill as i128, px)?;
@@ -346,7 +360,11 @@ impl Perp {
             out.order_id = id;
         }
 
-        if !risk.stale {
+        if risk.stale {
+            // Exiting without an oracle must not leave a deficit: a trader can't dump into a
+            // far-off bid (say a colluder's) and hand the loss to insurance.
+            require!(self.equity(s, risk.index_bps) >= 0, ErrorCode::InsufficientMargin);
+        } else {
             let ix = risk.index_bps;
             let t = &self.traders[s];
             let worst = Self::worst_position(t);
@@ -523,8 +541,8 @@ impl Perp {
             self.traders[ti].collateral = 0;
         }
 
-        let l = &self.traders[li];
-        require!(Self::worst_position(l) <= self.max_position as i128, ErrorCode::PositionTooLarge);
+        // No position cap for the liquidator: lowering max_position (even to 0) must never
+        // freeze liquidations. Initial margin still bounds what a liquidator can take on.
         require!(self.equity(li, risk.index_bps) >= self.initial_margin(li, risk.index_bps), ErrorCode::InsufficientMargin);
         Ok(LiqResult { contracts: signed as i64, fee: fee as i64, insurance_used, bad_debt: bad })
     }
@@ -823,6 +841,53 @@ mod tests {
         tx(&mut p, |p| p.place_order(1, OrderSide::Bid, 8_000, 10, false, &risk(2))).unwrap();
         tx(&mut p, |p| p.place_order(0, OrderSide::Ask, 8_000, 10, true, &stale)).unwrap();
         assert_eq!(p.traders[0].position, 0);
+    }
+
+    #[test]
+    fn stale_exit_cannot_leave_a_deficit() {
+        let mut p = perp(3);
+        tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 300, false, &risk(1))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 300, true, &risk(1))).unwrap();
+        // A colluder's bid at the bottom of the band, then the index goes stale.
+        tx(&mut p, |p| p.place_order(2, OrderSide::Bid, 4_100, 300, false, &risk(2))).unwrap();
+        let stale = RiskCtx { stale: true, ..risk(10_000) };
+        // Selling 300 at 41 books a $117 loss on $100 of collateral: refused.
+        assert_eq!(tx(&mut p, |p| p.place_order(0, OrderSide::Ask, 4_100, 300, true, &stale)).unwrap_err(), ErrorCode::InsufficientMargin.into());
+        // A smaller exit that stays solvent still works.
+        tx(&mut p, |p| p.place_order(0, OrderSide::Ask, 4_100, 100, true, &stale)).unwrap();
+        assert_eq!(p.traders[0].position, 200);
+        assert!(p.equity(0, 8_000) >= 0);
+    }
+
+    #[test]
+    fn under_margined_maker_orders_are_cancelled_not_filled() {
+        let mut p = perp(2);
+        // Trader 1 bids 300 at 80 while that is affordable.
+        tx(&mut p, |p| p.place_order(1, OrderSide::Bid, 8_000, 300, false, &risk(1))).unwrap();
+        // FEAR30 falls to 50: filling that bid now would leave trader 1 with $10 against $30 maintenance.
+        let r = RiskCtx { index_bps: 5_000, ..risk(2) };
+        let out = tx(&mut p, |p| p.place_order(0, OrderSide::Ask, 7_500, 300, true, &r)).unwrap();
+        assert_eq!(out.filled, 0);
+        assert_eq!(p.traders[1].open_bids, 0);
+        assert!(p.bids.iter().all(|o| o.id == 0));
+        assert_eq!((p.traders[0].position, p.traders[1].position), (0, 0));
+    }
+
+    #[test]
+    fn lowering_max_position_does_not_freeze_liquidations() {
+        let mut p = perp(3);
+        p.taker_fee_bps = 0;
+        p.max_position = 2_000;
+        p.traders[0].collateral = 300_000_000;
+        p.traders[1].collateral = 1_000_000_000;
+        p.traders[2].collateral = 1_000_000_000;
+        tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 1_000, false, &risk(1))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 1_000, true, &risk(1))).unwrap();
+        p.max_position = 0;
+        let r = RiskCtx { index_bps: 6_000, ..risk(1) };
+        let out = tx(&mut p, |p| p.liquidate(0, 2, &r)).unwrap();
+        assert!(out.contracts > 0);
+        check_invariants(&p, 2_300_000_000);
     }
 
     #[test]

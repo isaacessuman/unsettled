@@ -68,7 +68,7 @@ Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
 - Funding uses the book mid only when both sides exist (else the index), clamped to index ±5%.
   Limit orders under 100 contracts are refused and partly filled orders under 100 leave the book, so it can't be filled with dust.
 - Seats can't be squatted: anyone can free a flat seat holding ≤ $10, or one with no fill for 7 days (the balance goes back to its owner).
-- Settlement uses the exact expiry price: the keeper posts the Hermes update for the expiry second (accepted only from the first 2 s); the push feed account gets 60 s; a 24 h fallback keeps ladders from getting stuck.
+- Settlement uses the exact expiry price: the keeper posts the Hermes update for the expiry second (accepted only from the first 2 s); the push feed account gets 60 s; after 24 h a fresh push price settles any stuck ladder, so nobody can pick a convenient price.
 - Liquidation is partial: just enough is taken to restore initial margin (all of it when under $50 would remain), and liquidators are always paid, from insurance if needed.
 - Orders that only shrink a position need non-negative equity, not initial margin, so you can always cut risk.
 - Risk-parameter changes are timelocked 24 h and shown in the app and `/api/perp`; only lowering caps is immediate. `initialize_config` requires the program's upgrade authority, so the deploy can't be front-run.

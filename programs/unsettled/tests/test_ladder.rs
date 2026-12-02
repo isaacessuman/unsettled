@@ -383,17 +383,28 @@ fn push_feed_settles_within_a_minute() {
 }
 
 #[test]
-fn fallback_accepts_late_price_after_a_day() {
+fn fallback_after_a_day_takes_only_a_fresh_push_price() {
     let mut env = setup();
     let expiry = NOW + DAY;
     let ladder = build_ladder(&mut env, 0, expiry, &[60]);
-    let late = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 59_00_000_000, 1, expiry + 1_800);
+    let at = expiry + FALLBACK_AFTER_SECS;
 
-    set_time(&mut env.svm, expiry + FALLBACK_AFTER_SECS - 1);
-    expect_err(resolve(&mut env, ladder, 0, late), "PriceOutsideWindow");
+    // A posted (Hermes) update from long after expiry is never accepted: a late settler
+    // must not be able to pick any price from the past day.
+    let posted_late = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 59_00_000_000, 1, expiry + 1_800);
+    set_time(&mut env.svm, at);
+    expect_err(resolve(&mut env, ladder, 0, posted_late), "PriceOutsideWindow");
 
-    set_time(&mut env.svm, expiry + FALLBACK_AFTER_SECS);
-    resolve(&mut env, ladder, 0, late).unwrap();
+    // Before the fallback the push feed's late price is rejected, and after it an old one still is.
+    let stale_push = set_price_at(&mut env.svm, push_feed(), PYTH_RECEIVER_ID, SOL_USD_FEED, true, 59_00_000_000, 1, at - 120);
+    set_time(&mut env.svm, at - 1);
+    expect_err(resolve(&mut env, ladder, 0, stale_push), "PriceOutsideWindow");
+    set_time(&mut env.svm, at);
+    expect_err(resolve(&mut env, ladder, 0, stale_push), "PriceOutsideWindow");
+
+    // The push feed's current price settles it.
+    let fresh = set_price_at(&mut env.svm, push_feed(), PYTH_RECEIVER_ID, SOL_USD_FEED, true, 59_00_000_000, 1, at - 10);
+    resolve(&mut env, ladder, 0, fresh).unwrap();
     let l = read_ladder(&env, ladder);
     assert_eq!(l.settle_price, 59_000_000);
     assert_eq!(market_data(&env, l.markets[0])[MARKET_WINNING_SIDE], YES, "$59 < $60 → YES");

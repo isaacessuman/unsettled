@@ -55,7 +55,7 @@ One Anchor (or Pinocchio, if size matters) program, `unsettled`:
 
 ### Instructions
 - `create_ladder_market(K, T)`: CPI `initialize_market` + `deposit_liquidity` with the ladder PDA as authority. **Checked in pm-AMM source (`initialize_market.rs`):** `authority` is a plain `Signer` and also the `payer` for every `init`. So the ladder authority must be a **data-less, system-owned PDA funded with SOL** (a "PDA wallet") that signs via `invoke_signed`; keep ladder state in a separate account. The creator's 1% fee goes to that PDA's USDC ATA (create it with `allowOwnerOffCurve`).
-- `resolve_ladder_market`: **permissionless**. Takes a Pyth `PriceUpdateV2`; checks the feed id, `publish_time ∈ [endTs, endTs+120s]`, and a confidence bound; CPI `resolve_market(Yes|No)`. Fallback: after `endTs+600s`, accept the first valid update after `endTs`.
+- `resolve_ladder_market`: **permissionless**. Takes a Pyth `PriceUpdateV2`; checks the feed id, `publish_time ∈ [endTs, endTs+2s]` for a posted update or `[endTs, endTs+60s]` for the push account, and a confidence bound; CPI `resolve_market(Yes|No)`. Fallback: after `endTs+24h`, accept only a push price published in the last 60 s (see the Dec 1 notes below).
 - `update_index`: permissionless crank. Reads the ladder Market accounts and Pyth, computes the implied vol per market, interpolates to 30 days, updates the TWAP.
 - `place_order` / `cancel_order` / `match` (IOC taker walks the book, max N fills per tx, like Roster).
 - `settle_funding`: hourly; rate = clamp(k · (mark_twap − index_twap) / index_twap).
@@ -535,4 +535,25 @@ Verified on the reset fork: journey 22/22, seat lifecycle 7/7, Blink purchase, a
 settled by the keeper from the push feed 21 s after expiry (all 4 strikes), a queued IM change
 shown in the market bar then cancelled.
 
-Tests: 26 unit + 11 ladder (2 ignored probes) + 6 perp = 43.
+### Forensic pass (Dec 1)
+
+- **Fallback can't be gamed**: after 24 h only a *fresh* push price (published in the last 60 s) is
+  accepted, and posted updates are always held to [expiry, expiry + 2 s]. Before, a late settler
+  could pick any post-expiry price.
+- **Perp**: a maker whose resting order would leave them under maintenance margin has that order
+  cancelled instead of filled; a stale-mode exit can't leave negative equity; lowering
+  `max_position` no longer blocks liquidators from taking over positions.
+- **Sponsor**: only token accounts that don't exist yet count against the rent budget; duplicate
+  creations are rejected; plain USDC sends have their own smaller budget; global budgets survive
+  map trimming; the client IP is the platform header on Vercel and the last proxy hop elsewhere.
+  The client also skips creation instructions for accounts that exist. Limits are per instance:
+  move them to a shared store before mainnet.
+- **Keeper**: stamps the Pyth push price right before each resolve (with retries inside the window)
+  and applies timelocked risk changes once due. Hermes settlement always sends the close-account
+  transactions, even when a resolve fails.
+- **Known limitations, documented not fixed**: seat squatting (seats are free to claim; idle seats
+  can be freed after inactivity), a full book can be locked by many small orders, the
+  `update_index` caller chooses which ladders it passes (bounded by the minimum-count and
+  depth checks), and funding uses the instantaneous book mid as its mark.
+
+Tests: 29 unit + 11 ladder (2 ignored probes) + 6 perp = 46.

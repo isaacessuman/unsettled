@@ -12,7 +12,16 @@ export const apiConn = () => new Connection(process.env.FEED_RPC_URL ?? RPC_URL,
 
 // Best-effort, per server instance. Fine for a public read-only API.
 const hits = new Map<string, number[]>();
-export const clientIp = (req: Request) => req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+/**
+ * The caller's IP. On Vercel the platform sets x-vercel-forwarded-for and clients can't
+ * forge it. Elsewhere we take the last x-forwarded-for hop, the one our own proxy added
+ * (earlier hops are whatever the client sent).
+ */
+export const clientIp = (req: Request) =>
+  (process.env.VERCEL ? req.headers.get("x-vercel-forwarded-for") : null) ||
+  req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ||
+  req.headers.get("x-real-ip") ||
+  "local";
 /** True if this IP is under `limit` requests a minute in `bucket` (and counts this one). */
 export function allowed(req: Request, bucket = "api", limit = LIMIT_PER_MIN) {
   const key = `${bucket}:${clientIp(req)}`;
@@ -27,15 +36,27 @@ export function allowed(req: Request, bucket = "api", limit = LIMIT_PER_MIN) {
 
 const cache = new Map<string, { at: number; value: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
+const FAIL_TTL_MS = 3_000;
+const failures = new Map<string, { at: number; err: unknown }>();
+
 export async function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < ttlMs) return hit.value as T;
+  // A recent failure is replayed briefly, so a down RPC isn't hammered by every request.
+  const fail = failures.get(key);
+  if (fail && Date.now() - fail.at < FAIL_TTL_MS) throw fail.err;
   let p = inflight.get(key) as Promise<T> | undefined;
   if (!p) {
-    p = load().finally(() => inflight.delete(key));
+    p = load()
+      .catch((err) => {
+        failures.set(key, { at: Date.now(), err });
+        throw err;
+      })
+      .finally(() => inflight.delete(key));
     inflight.set(key, p);
   }
   const value = await p;
+  failures.delete(key);
   cache.set(key, { at: Date.now(), value });
   return value;
 }

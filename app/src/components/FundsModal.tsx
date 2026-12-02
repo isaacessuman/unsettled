@@ -219,7 +219,7 @@ function SendUsdc({ balance, onSent }: { balance: number | null; onSent: () => v
       {problem && <p className="text-xs text-alert">{problem}</p>}
       <p className="text-xs text-muted">
         Sending to an exchange? Use its <span className="text-bone">USDC on Solana</span> deposit address. Transfers can&apos;t be reversed.
-        {sponsored ? " Network fee covered by Unsettled." : ""}
+        {sponsored ? (micro > 0 && micro < 1_000_000 ? " Unsettled covers the network fee on sends of $1 or more." : " Network fee covered by Unsettled.") : ""}
       </p>
       <button disabled={!ready || busy} className="w-full rounded-xl bg-bone px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-white disabled:opacity-40">
         {busy ? "Sending…" : micro > 0 ? `Send ${fmtMicro(micro, 2)} USDC` : "Send USDC"}
