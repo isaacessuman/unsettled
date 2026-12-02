@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useMarket } from "@/lib/store";
 import { useActions } from "@/lib/actions";
-import { explorerAccount } from "@/lib/config";
+import { explorerAccount, INDEX_PDA } from "@/lib/config";
 import type { LadderState } from "@/lib/chain";
 import { fmtMicro } from "@/lib/math";
 import { Button, Card, Num, Stat, Usd } from "./ui";
@@ -116,6 +116,35 @@ export function IndexView() {
           </div>
         </Card>
       )}
+
+      <Card title="Use FEAR30 in your protocol" className="mt-8">
+        <div className="grid gap-4 p-4 text-sm sm:grid-cols-[1.2fr_1fr] sm:p-5">
+          <div className="space-y-2 leading-relaxed text-muted">
+            <p>
+              FEAR30 is a public on-chain feed. Any Solana program can read it for free, with no CPI. A lender can lower loan-to-value when implied vol spikes;
+              an AMM can widen its fees before the price moves.
+            </p>
+            <p>
+              Rust: <code className="text-bone">unsettled::feed::read_fear30(&amp;index, now, 1_800)</code> checks the owner, address and freshness for you.
+              HTTP: <a href="/api/fear30" className="underline decoration-graphite underline-offset-2 hover:text-bone">/api/fear30</a>.
+            </p>
+          </div>
+          <div className="space-y-2 rounded-xl border border-graphite bg-ink p-3 text-xs">
+            <div className="text-faint">Index account</div>
+            <a href={explorerAccount(INDEX_PDA.toBase58())} target="_blank" rel="noreferrer" className="num block break-all text-bone hover:text-signal">
+              {INDEX_PDA.toBase58()}
+            </a>
+            <a
+              href="https://github.com/isaacessuman/unsettled/blob/main/docs/FEED.md"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-block pt-1 text-signal hover:underline"
+            >
+              Integration guide →
+            </a>
+          </div>
+        </div>
+      </Card>
     </div>
   );
 }

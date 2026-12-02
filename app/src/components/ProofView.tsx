@@ -119,7 +119,7 @@ const ago = (now: number, t: number) => {
 };
 
 const TESTS = [
-  { n: "18", t: "Unit tests", b: "Matching, margin, funding, liquidation, triggers and the FEAR30 maths, in programs/unsettled/src." },
+  { n: "20", t: "Unit tests", b: "Matching, margin, funding, liquidation, triggers, the FEAR30 maths and the public feed reader, in programs/unsettled/src." },
   { n: "20 × 1,500", t: "Random-trading fuzz", b: "20 seeds of 1,500 random orders, cancels, price moves, liquidations and TP/SL. After every step: vault covers every claim, open interest matches positions." },
   { n: "10", t: "Ladder tests on a VM", b: "Create, price, resolve with a real Pyth account, reject early or stale prices, admin-only fee sweep. Runs the real pm-AMM program." },
   { n: "5", t: "Perp tests on a VM", b: "Deposit → trade → funding → liquidation → withdraw end to end, a stranger firing your take-profit, and admin fee withdrawal that can't touch traders' money." },
@@ -135,6 +135,9 @@ const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[
   { what: "Volmex SVIV comparison", status: "real", note: "Live from Volmex's public API. Our FEAR30 on the fork is built from demo ladders, so the gap is meaningful only on mainnet." },
   { what: "Audit", status: "not-yet", note: "Not audited. Fuzzed and tested, but don't put money in it you can't lose." },
   { what: "Crash cover", status: "real", note: "Buying and selling outcome tokens is a real swap on the pm-AMM markets FEAR30 reads; winners claim $1 each after Pyth settles the market." },
+  { what: "Big move and Range", status: "real", note: "Two ladder strikes bought together, one approval. Each leg is its own pm-AMM swap, because two swaps need more compute than one Solana transaction allows." },
+  { what: "Crash cover Blinks", status: "real", note: "Every strike is a Solana Action: a shared link becomes a buy button in wallets and on X. Unfurling on X needs the live domain registered with Dialect." },
+  { what: "FEAR30 public feed", status: "real", note: "Any Solana program can read the index for free with unsettled::feed::read_fear30 (checks owner, address, freshness). Also at /api/fear30." },
   { what: "Gasless trading", status: "real", note: "Our server pays the network fee for Unsettled transactions and trades on our own pm-AMM markets; you still sign every one. On whenever a fee-payer key is configured." },
   { what: "Email and passkey login", status: "real", note: "Turnkey embedded wallets: each user gets their own Solana key, held in secure enclaves. Neither Turnkey nor Unsettled can sign alone, and users can export the key." },
 ];

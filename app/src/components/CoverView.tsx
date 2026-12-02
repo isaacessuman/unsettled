@@ -11,6 +11,7 @@ import { fmtUsd } from "@/lib/math";
 import type { LadderState, StrikeRow } from "@/lib/chain";
 import { useWalletModal } from "./WalletModal";
 import { Button, Card, Field, Row, Segmented, Skeleton } from "./ui";
+import { CoverBundle, type BundleKind } from "./CoverBundle";
 
 const SLIPPAGE = 0.02;
 const MIN_LEFT_SECS = 90; // markets this close to expiry aren't offered (The Roll is 6 min)
@@ -64,13 +65,26 @@ export function CoverView() {
   const allStrikes = useMemo(() => (snap?.ladders ?? []).flatMap((l) => l.strikes.filter((s) => s.created).map((s) => ({ ladder: l, strike: s }))), [snap]);
   const keys = useMarketKeys(useMemo(() => allStrikes.map((p) => p.strike.market), [allStrikes]));
 
+  const [mode, setMode] = useState<"single" | BundleKind>("single");
   const [side, setSide] = useState<Outcome>("yes");
   const [ladderId, setLadderId] = useState<number | null>(null);
   const [marketAddr, setMarketAddr] = useState<string | null>(null);
   const [amountStr, setAmountStr] = useState("25");
   const [busy, setBusy] = useState(false);
 
-  const ladder = live.find((l) => l.id === ladderId) ?? live.at(-1) ?? null;
+  const [origin, setOrigin] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setOrigin(window.location.origin);
+      const q = new URLSearchParams(window.location.search);
+      const mk = q.get("market");
+      if (q.get("side") === "no" || q.get("side") === "yes") setSide(q.get("side") as Outcome);
+      if (mk) setMarketAddr(mk);
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+  const linked = live.find((l) => l.strikes.some((s) => s.market === marketAddr));
+  const ladder = live.find((l) => l.id === ladderId) ?? linked ?? live.at(-1) ?? null;
   const strikes = (ladder?.strikes ?? []).filter((s) => s.created && !s.resolved && s.probBelow !== null);
   // Default: the deepest crash strike (cheapest cover).
   const strike = strikes.find((s) => s.market === marketAddr) ?? strikes[0] ?? null;
@@ -172,6 +186,21 @@ export function CoverView() {
     })
     .sort((a, b) => a.p.ladder.expiryTs - b.p.ladder.expiryTs);
 
+  const [copied, setCopied] = useState(false);
+  async function share() {
+    if (!strike) return;
+    const url = `${window.location.origin}/cover?market=${strike.market}&side=${side}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt("Copy this link", url);
+    }
+  }
+  // dial.to renders any Solana Action; X and other clients unfurl the /cover link itself once the domain is registered.
+  const blinkUrl = strike && origin ? `https://dial.to/?action=solana-action:${encodeURIComponent(`${origin}/api/actions/cover?market=${strike.market}&side=${side}`)}` : null;
+
   const price = strike?.probBelow === null || strike?.probBelow === undefined ? null : side === "yes" ? strike.probBelow : 1 - strike.probBelow;
 
   return (
@@ -183,25 +212,42 @@ export function CoverView() {
         odds from PREDICT pm-AMM markets, settled by Pyth. The same markets set FEAR30, so every trade here sharpens the index.
       </p>
 
-      <div className="mt-8 grid gap-4 lg:grid-cols-[1.25fr_1fr]">
-        <Card
-          title="Pick your cover"
-          right={
-            live.length > 1 ? (
-              <div className="flex gap-1">
-                {live.map((l) => (
-                  <button
-                    key={l.id}
-                    onClick={() => (setLadderId(l.id), setMarketAddr(null))}
-                    className={`rounded-md px-2 py-1 text-[11px] ${l.id === ladder?.id ? "bg-raise text-bone" : "text-faint hover:text-bone"}`}
-                  >
-                    {fmtDate(l.expiryTs)}
-                  </button>
-                ))}
-              </div>
-            ) : null
-          }
-        >
+      <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+        <div className="w-full sm:w-auto sm:min-w-[380px]">
+          <Segmented
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: "single", label: "One price" },
+              { value: "move", label: "Big move" },
+              { value: "range", label: "Range" },
+            ]}
+          />
+        </div>
+        {live.length > 1 && (
+          <div className="flex gap-1">
+            {live.map((l) => (
+              <button
+                key={l.id}
+                onClick={() => (setLadderId(l.id), setMarketAddr(null))}
+                className={`rounded-md px-2 py-1 text-[11px] ${l.id === ladder?.id ? "bg-raise text-bone" : "text-faint hover:text-bone"}`}
+              >
+                {fmtDate(l.expiryTs)}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {mode !== "single" ? (
+        ladder ? (
+          <CoverBundle key={`${mode}-${ladder.id}`} kind={mode} ladder={ladder} keys={keys} now={now} spotMicro={snap?.spotMicro ?? null} onBought={loadHoldings} />
+        ) : (
+          <p className="mt-6 text-sm text-muted">{snap ? "No ladder is open right now. The keeper opens new ones; check back shortly." : "Loading…"}</p>
+        )
+      ) : (
+      <div className="mt-4 grid gap-4 lg:grid-cols-[1.25fr_1fr]">
+        <Card title="Pick your cover">
           <div className="p-4 sm:p-5">
             <Segmented
               value={side}
@@ -260,7 +306,17 @@ export function CoverView() {
         <Card title="Buy">
           <div className="space-y-4 p-4 sm:p-5">
             <div className="rounded-xl border border-graphite bg-ink p-4">
-              <div className="text-xs text-muted">You&apos;re covered if</div>
+              <div className="flex items-start justify-between gap-3">
+                <div className="text-xs text-muted">You&apos;re covered if</div>
+                {strike && (
+                  <span className="flex shrink-0 gap-3 text-[11px]">
+                    <button onClick={share} className="text-faint hover:text-bone">{copied ? "Link copied" : "Share"}</button>
+                    {blinkUrl && !IS_LOCAL && (
+                      <a href={blinkUrl} target="_blank" rel="noreferrer" className="text-faint hover:text-bone">Blink ↗</a>
+                    )}
+                  </span>
+                )}
+              </div>
               <div className="mt-1 text-lg font-medium">{pick ? label(pick, side) : "—"}</div>
             </div>
             <Field
@@ -306,6 +362,7 @@ export function CoverView() {
           </div>
         </Card>
       </div>
+      )}
 
       <Card className="mt-4" title="Your cover" right={<span className="text-[11px] text-faint">{connected ? `${positions.length} open` : ""}</span>}>
         {!connected ? (

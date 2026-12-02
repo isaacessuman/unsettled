@@ -143,6 +143,87 @@ export function useActions() {
     [owner, toast, connection, wallet, refresh, summarise],
   );
 
+  /**
+   * Several transactions behind one wallet approval (signAllTransactions), sent in
+   * order. Used where one transaction can't fit, like two pm-AMM swaps (~740k CU each).
+   * Not atomic: if a later one fails, the earlier ones stand, and the error says so.
+   */
+  const sendMany = useCallback(
+    async (title: string, parts: ((payer: PublicKey) => TransactionInstruction[])[], done: string, units: number) => {
+      if (!owner) throw new Error("Connect a wallet first");
+      const id = toast.push({ kind: "pending", title, detail: "Confirm in your wallet…" });
+      const sigs: string[] = [];
+      try {
+        const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+        const build = (payer: PublicKey) =>
+          parts.map((p) => {
+            const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...p(payer));
+            t.recentBlockhash = blockhash;
+            t.feePayer = payer;
+            return t;
+          });
+        const check = async (txs: Transaction[]) => {
+          for (const tx of txs) {
+            const sim = await connection.simulateTransaction(tx);
+            if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
+          }
+        };
+        const signAll = (txs: Transaction[]) => (wallet.signAllTransactions ? wallet.signAllTransactions(txs) : Promise.all(txs.map((t) => wallet.signTransaction!(t))));
+        const sponsor = wallet.signTransaction ? await sponsorKey() : null;
+        let rest = parts.length;
+        if (sponsor) {
+          const txs = build(sponsor);
+          await check(txs);
+          const signed = await signAll(txs);
+          for (const tx of signed) {
+            const r = await fetch("/api/sponsor", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ tx: tx.serialize({ requireAllSignatures: false }).toString("base64") }),
+            });
+            const j = (await r.json().catch(() => ({}))) as { sig?: string; error?: string; logs?: string[] };
+            if (!j.sig) {
+              if (r.status === 422) throw Object.assign(new Error(j.error ?? "Simulation failed"), { logs: j.logs ?? [] });
+              break; // sponsor off or rate-limited: pay the rest yourself
+            }
+            const res = await connection.confirmTransaction({ signature: j.sig, blockhash, lastValidBlockHeight }, "confirmed");
+            if (res.value.err) throw new Error(JSON.stringify(res.value.err));
+            sigs.push(j.sig);
+            rest--;
+            toast.update(id, { detail: `${sigs.length} of ${parts.length} confirmed, network fee covered by Unsettled`, sig: j.sig });
+          }
+        }
+        if (rest > 0) {
+          const { blockhash: bh, lastValidBlockHeight: lv } = await connection.getLatestBlockhash("confirmed");
+          const txs = parts.slice(parts.length - rest).map((p) => {
+            const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...p(owner));
+            t.recentBlockhash = bh;
+            t.feePayer = owner;
+            return t;
+          });
+          await check(txs);
+          const signed = await signAll(txs);
+          for (const tx of signed) {
+            const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+            const res = await connection.confirmTransaction({ signature: sig, blockhash: bh, lastValidBlockHeight: lv }, "confirmed");
+            if (res.value.err) throw new Error(JSON.stringify(res.value.err));
+            sigs.push(sig);
+            toast.update(id, { detail: `${sigs.length} of ${parts.length} confirmed`, sig });
+          }
+        }
+        toast.update(id, { kind: "ok", title: done, sig: sigs.at(-1) });
+        await refresh();
+        return sigs;
+      } catch (e) {
+        const partial = sigs.length ? ` (${sigs.length} of ${parts.length} legs went through; you can sell them below)` : "";
+        toast.update(id, { kind: "error", title: "Transaction failed", detail: friendlyError(e) + partial, sig: sigs.at(-1) });
+        await refresh();
+        throw e;
+      }
+    },
+    [owner, toast, connection, wallet, refresh],
+  );
+
   /** Instructions that make sure the wallet has a trader slot; returns the slot to use. */
   const ensureSlot = useCallback(async (): Promise<{ slot: number; ixs: TransactionInstruction[] }> => {
     if (!owner || !snap?.perp) throw new Error("Market not loaded");
@@ -293,5 +374,17 @@ export function useActions() {
     [send, owner],
   );
 
-  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, buyCover, sellCover, claimCover, connected: !!owner };
+  /** Big move / Range: one buy per leg, each its own transaction, one approval. */
+  const buyBundle = useCallback(
+    (legs: { m: MarketKeys; side: Outcome; usdcMicro: bigint; minOut: bigint }[], label: string) =>
+      sendMany(
+        `Buying ${label}`,
+        legs.map((l) => (payer: PublicKey) => buyIxs(owner!, payer, l.m, l.side, l.usdcMicro, l.minOut)),
+        `Bought ${label}`,
+        SWAP_UNITS,
+      ),
+    [sendMany, owner],
+  );
+
+  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, buyCover, sellCover, claimCover, buyBundle, connected: !!owner };
 }

@@ -395,3 +395,26 @@ vault refused, partial + full withdrawal, insurance untouched, then both traders
 everything. Upgraded on the fork and withdrew $1 for real.
 
 Tests: 18 unit + 10 ladder (2 ignored) + 5 perp. Binary 386,408 bytes (≈1.96 SOL deploy rent).
+
+## Build log: Big move, Range, Blinks, public feed (Dec 1)
+
+- **Big move / Range** (`app/src/components/CoverBundle.tsx`). Big move = YES at the lower strike
+  + NO at the upper (mutually exclusive, exactly one pays outside the range). Range = NO at the
+  lower + YES at the upper (both pay inside, one pays outside: the honest payoff table shows all
+  three outcomes). The budget is split by price so both legs get about the same contracts. Two
+  pm-AMM swaps measured at ~1.48M CU (one swap 605k–740k), over the 1.4M transaction cap, so
+  each leg is its own transaction: `sendMany` in `actions.ts` signs them with one
+  `signAllTransactions` approval, sponsors each, and reports partial fills if a later leg fails.
+  Tested with the Turnkey wallet: $50 Big move ($59/$70) gave 59.28 + 60.31 contracts and $50
+  Range ($66–$70) gave 45.76 + 45.76, both exactly as quoted, both legs sponsored.
+- **Blinks** (`/actions.json`, `/api/actions/cover`, `/api/actions/cover/icon`). GET describes a
+  strike with live odds and $5/$25/$100/custom buttons; POST checks USDC and SOL, quotes by
+  simulation and returns an unsigned swap with 2% slippage, buyer as fee payer (no server
+  signature, so nothing to abuse). `/cover?market=…&side=…` deep-links the same strike; the page
+  has a Share button. Tested from a fresh keypair on the fork: $25 → 255.31 contracts, as quoted;
+  unfunded and oversized requests refused with readable messages.
+- **FEAR30 feed** (`programs/unsettled/src/feed.rs`, `/api/fear30`, `docs/FEED.md`). Library
+  function only, so the deployed binary doesn't change. Two unit tests: fresh read; wrong owner,
+  wrong address, wrong discriminator, stale and never-updated refused.
+
+Tests: 20 unit + 10 ladder (2 ignored) + 5 perp.

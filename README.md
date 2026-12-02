@@ -42,6 +42,13 @@ Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
   markets: pay a few dollars, get $1 per contract if you're right, sell back any time, claim
   after Pyth settles. Every trade is a real pm-AMM swap that pays pm-AMM's fee (half to the
   PREDICT DAO, half to Unsettled as market creator) and deepens the pools FEAR30 reads.
+  Two-strike bundles are built from the same ladder: **Big move** (pays if SOL breaks out
+  either way) and **Range** (pays most if SOL stays between two prices).
+- **Blinks.** Any Crash cover strike is a Solana Action: share the `/cover` link and anyone can
+  buy it from a Blink client (wallets, X, dial.to) without visiting the site.
+- **FEAR30 as a public feed.** Other Solana programs can read the index for free with
+  `unsettled::feed::read_fear30`, which checks owner, address and freshness; also served as
+  JSON at `/api/fear30`. See [docs/FEED.md](docs/FEED.md).
 - **Hedge my LP.** Enter your LP value and range; the app sizes a long FEAR30 position
   that offsets the position's sensitivity to volatility, and opens it in one tap.
 
@@ -103,9 +110,11 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 
 | | Status |
 |---|---|
-| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (33 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
+| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (35 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
 | Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
-| Crash cover: buy, sell and claim on our pm-AMM ladder markets | Real |
+| Crash cover: buy, sell and claim on our pm-AMM ladder markets, plus Big move and Range bundles | Real |
+| Crash cover as Blinks (`/actions.json`, `/api/actions/cover`) | Real; tested end to end on the fork. Unfurling on X needs the live domain registered with Dialect |
+| FEAR30 public feed (`unsettled::feed`, `/api/fear30`, [docs/FEED.md](docs/FEED.md)) | Real, tested |
 | Gasless trading (`/api/sponsor` pays fees for Unsettled transactions and trades on our pm-AMM markets) | Real |
 | Email and passkey login (Turnkey embedded wallets) | Real |
 | Protocol revenue: half of perp taker fees + pm-AMM creator fees, withdrawable by the admin (`withdraw_protocol_fees`, `sweep_fees`) and never from trader collateral or insurance | Real |
