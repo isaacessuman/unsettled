@@ -281,7 +281,7 @@ fn resolves_every_strike_on_one_pyth_price() {
     let mut env = setup();
     let expiry = NOW + 30 * DAY;
     let ladder = build_ladder(&mut env, 0, expiry, &[55, 60, 65]);
-    let good = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 61_25_000_000, 3_000_000, expiry + 30);
+    let good = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 61_25_000_000, 3_000_000, expiry + 5);
 
     expect_err(resolve(&mut env, ladder, 0, good), "NotExpired");
 
@@ -289,14 +289,14 @@ fn resolves_every_strike_on_one_pyth_price() {
     resolve(&mut env, ladder, 0, good).unwrap();
 
     // Later strikes reuse the stored price, whatever account is passed.
-    let other = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 10_00_000_000, 1, expiry + 31);
+    let other = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 10_00_000_000, 1, expiry + 6);
     resolve(&mut env, ladder, 1, other).unwrap();
     resolve(&mut env, ladder, 2, good).unwrap();
 
     let l = read_ladder(&env, ladder);
     assert!(l.settled);
     assert_eq!(l.settle_price, 61_250_000);
-    assert_eq!(l.settle_publish_time, expiry + 30);
+    assert_eq!(l.settle_publish_time, expiry + 5);
     assert_eq!(l.resolved_mask, 0b111);
     // $61.25 is below $65 → YES; not below $55 or $60 → NO.
     let expected = [NO, NO, YES];
@@ -323,6 +323,8 @@ fn rejects_bad_price_updates() {
         (set_price(&mut env.svm, r, f, false, 60_00_000_000, 1, expiry + 5), "PriceNotFullyVerified"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry - 1), "PriceOutsideWindow"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 121), "PriceOutsideWindow"),
+        // Only the first few seconds after expiry count, so a resolver can't pick from minutes of prices.
+        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 11), "PriceOutsideWindow"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 2_00_000_000, expiry + 5), "PriceTooUncertain"),
         (set_price(&mut env.svm, r, f, true, 0, 0, expiry + 5), "InvalidPrice"),
     ];

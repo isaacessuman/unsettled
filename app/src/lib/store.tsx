@@ -10,7 +10,8 @@ type MarketCtx = {
   history: IndexPoint[];
   fills: Fill[];
   error: string | null;
-  refresh: () => Promise<void>;
+  /** Fetches a fresh snapshot; resolves to the newest applied one (null on error). */
+  refresh: () => Promise<Snapshot | null>;
   /** Connected wallet's trader slot, or -1. */
   slot: number;
   usdc: number | null; // micro
@@ -33,15 +34,26 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const oldest = useRef<string | undefined>(undefined);
   const backfills = useRef(0);
   const feeBps = useRef(0);
+  // Fetch sequence numbers: a slow poll that started before the latest applied
+  // snapshot (e.g. a post-trade refresh) must not overwrite it.
+  const started = useRef(0);
+  const applied = useRef(0);
+  const latest = useRef<Snapshot | null>(null);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<Snapshot | null> => {
+    const seq = ++started.current;
     try {
       const s = await fetchSnapshot(connection);
+      if (seq < applied.current) return latest.current;
+      applied.current = seq;
+      latest.current = s;
       setSnap(s);
       setError(null);
       if (s.perp) feeBps.current = s.perp.takerFeeBps;
+      return s;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (seq >= applied.current) setError(e instanceof Error ? e.message : String(e));
+      return null;
     }
   }, [connection]);
 

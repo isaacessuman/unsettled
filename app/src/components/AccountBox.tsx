@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useMarket } from "@/lib/store";
 import { useActions } from "@/lib/actions";
-import { equity, freeCollateral, initialMargin, maintenanceMargin, notional } from "@/lib/math";
+import { equity, freeCollateral, initialMargin, maintenanceMargin, maxWithdrawMicro, notional } from "@/lib/math";
 import { IS_LOCAL } from "@/lib/config";
 import { Usd } from "./ui";
 import { Tooltip } from "./Tooltip";
@@ -22,20 +22,24 @@ export function AccountBox() {
   const eq = t ? equity(perp, t, ix) : 0;
   const im = t ? initialMargin(perp, t, slot, ix) : 0;
   const mm = t ? maintenanceMargin(perp, t, ix) : 0;
-  const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix)) : 0;
+  // Withdraw settles funding first, including what accrues before the transaction lands.
+  const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix, snap.now + 60)) : 0;
   const usage = eq > 0 ? Math.min(1, im / eq) : 0;
   const lev = t && eq > 0 ? notional(Math.abs(t.position), ix) / eq : 0;
   const max = mode === "deposit" ? (usdc ?? 0) : free;
+  const maxFill = mode === "deposit" ? Math.floor(max / 1e4) * 1e4 : maxWithdrawMicro(free);
+  const tooMuch = +amt * 1e6 > max;
 
   const submit = async () => {
     const micro = Math.round(+amt * 1e6);
-    if (!(micro > 0)) return;
+    if (busy || !(micro > 0) || micro > max) return;
     setBusy(true);
     try {
       await (mode === "deposit" ? deposit(micro) : withdraw(micro));
       setAmt("");
       setMode(null);
     } catch {
+      // deposit/withdraw show their own error toast.
     } finally {
       setBusy(false);
     }
@@ -79,13 +83,13 @@ export function AccountBox() {
               className="num w-full bg-transparent py-2 text-[14px] text-bone outline-none placeholder:text-faint"
               aria-label={`${mode} amount in USDC`}
             />
-            <button onClick={() => setAmt((Math.floor(max / 1e4) / 100).toFixed(2))} className="mr-2 rounded bg-raise px-1.5 py-0.5 text-[10.5px] text-muted hover:text-bone">Max</button>
+            <button onClick={() => setAmt((maxFill / 1e6).toFixed(2))} className="mr-2 rounded bg-raise px-1.5 py-0.5 text-[10.5px] text-muted hover:text-bone">Max</button>
             <span className="text-[11px] text-faint">USDC</span>
           </div>
           <p className="num text-[10.5px] text-faint">{mode === "deposit" ? "Wallet" : "Free"}: <Usd micro={max} /></p>
           <div className="grid grid-cols-2 gap-2">
             <button onClick={() => setMode(null)} className="rounded-lg border border-graphite py-1.5 text-[12px] text-muted hover:text-bone">Cancel</button>
-            <button disabled={busy || !(+amt > 0) || +amt * 1e6 > max} onClick={submit} className="rounded-lg bg-bone py-1.5 text-[12px] font-semibold text-ink hover:bg-white disabled:bg-graphite disabled:text-faint">
+            <button disabled={busy || !(+amt > 0) || tooMuch} onClick={submit} className="rounded-lg bg-bone py-1.5 text-[12px] font-semibold text-ink hover:bg-white disabled:bg-graphite disabled:text-faint">
               {busy ? "Confirm in wallet…" : mode === "deposit" ? "Deposit" : "Withdraw"}
             </button>
           </div>

@@ -1,8 +1,8 @@
 "use client";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BN, Program, type Idl } from "@anchor-lang/core";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import idl from "./idl/unsettled.json";
 import { CONFIG_PDA, INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, PM_AMM_ID, PYTH_SOL_USD, RPC_URL, USDC_MINT, VAULT_PDA, WALLET_PDA } from "./config";
@@ -10,7 +10,7 @@ import { PublicKey } from "@solana/web3.js";
 
 const PROGRAM_ID = new PublicKey(idl.address);
 /** Programs the gasless sponsor will pay for (it re-checks every instruction server-side). */
-const SPONSORABLE = [PROGRAM_ID, PM_AMM_ID, ASSOCIATED_TOKEN_PROGRAM_ID];
+const SPONSORABLE = [PROGRAM_ID, PM_AMM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID];
 let sponsorCache: Promise<PublicKey | null> | null = null;
 /** The gasless fee payer, if this deployment runs one (see app/src/app/api/sponsor). */
 export function sponsorKey() {
@@ -22,8 +22,9 @@ export function sponsorKey() {
 }
 import { useMarket } from "./store";
 import { useToast } from "./toast";
-import { parseTx, type LadderState, type OrderState } from "./chain";
+import { parseTx, type LadderState, type OrderState, type Snapshot } from "./chain";
 import { buyIxs, claimIxs, sellIxs, SWAP_UNITS, type MarketKeys, type Outcome } from "./cover";
+import { walkBook } from "./math";
 
 export type Side = "buy" | "sell";
 
@@ -40,21 +41,51 @@ export function friendlyError(e: unknown): string {
   return text.slice(0, 180);
 }
 
-/** Price limit for an IOC that sweeps `qty` from the book, with `slip` tolerance. */
-export function sweepLimit(side: Side, qty: number, book: { bids: OrderState[]; asks: OrderState[] }, indexBps: number, slip = 0.01) {
-  const levels = side === "buy" ? book.asks : book.bids;
-  if (!levels.length) return null;
-  let left = qty;
-  let px = levels[0].priceBps;
-  for (const o of levels) {
-    px = o.priceBps;
-    left -= o.qty;
-    if (left <= 0) break;
-  }
+/** Furthest price an order may name: just inside the ±ORDER_BAND_BPS band around the index. */
+export function bandEdge(side: Side, indexBps: number) {
   const band = Math.floor((indexBps * ORDER_BAND_BPS) / BPS);
-  const limit = side === "buy" ? Math.ceil(px * (1 + slip)) : Math.floor(px * (1 - slip));
+  return side === "buy" ? indexBps + band - 1 : indexBps - band + 1;
+}
+
+/**
+ * Price limit for an IOC that sweeps `qty` from the book, with `slip` tolerance.
+ * Mirrors the program's matching: the trader's own orders (`slot`) never fill
+ * and, unless `ownCancelled`, use up one of the MAX_FILLS iterations.
+ */
+export function sweepLimit(side: Side, qty: number, book: { bids: OrderState[]; asks: OrderState[] }, indexBps: number, slip = 0.01, slot = -1, ownCancelled = false) {
+  const { lastBps } = walkBook(book, side, qty, slot, bandEdge(side, indexBps), ownCancelled);
+  if (lastBps === null) return null;
+  const band = Math.floor((indexBps * ORDER_BAND_BPS) / BPS);
+  const limit = side === "buy" ? Math.ceil(lastBps * (1 + slip)) : Math.floor(lastBps * (1 - slip));
   return Math.min(Math.max(limit, indexBps - band + 1), indexBps + band - 1);
 }
+
+/** Whether this deployment pays network fees (null while checking). */
+export function useSponsored() {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    sponsorKey().then((k) => alive && setOn(!!k));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return on;
+}
+
+/** Label for who pays the network fee. */
+export const feeLabel = (sponsored: boolean | null) => (sponsored === null ? "…" : sponsored ? "Covered by Unsettled" : "Paid in SOL (~$0.001)");
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+/** Marks an error whose toast is already showing, so outer guards don't add a second one. */
+const TOASTED = new WeakSet<object>();
+/** HTTP statuses where the sponsor certainly did not send the transaction: off, rate limited, rejected up front. */
+const SPONSOR_NOT_SENT = new Set([400, 429, 501]);
+const unknownStatus = (status: number | null) =>
+  new Error(
+    `The gasless relay ${status ? `answered HTTP ${status}` : "could not be reached"}, so we can't tell whether your transaction was sent. Check your transaction history before trying again.`,
+  );
 
 export function useActions() {
   const { connection } = useConnection();
@@ -89,13 +120,85 @@ export function useActions() {
     [connection, feeBps],
   );
 
+  /**
+   * Waits for `sig` to confirm, rebroadcasting the same signed bytes (if we have
+   * them) every ~2 s until it confirms or the blockhash expires.
+   */
+  const land = useCallback(
+    async (sig: string, raw: Uint8Array | null, blockhash: string, lastValidBlockHeight: number) => {
+      let done = false;
+      if (raw) {
+        void (async () => {
+          while (!done) {
+            await sleep(2000);
+            if (done) break;
+            await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => {});
+          }
+        })();
+      }
+      try {
+        const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+        if (res.value.err) throw new Error(JSON.stringify(res.value.err));
+      } finally {
+        done = true;
+      }
+    },
+    [connection],
+  );
+
+  /**
+   * Hands a wallet-signed, sponsor-paid transaction to /api/sponsor. Returns the
+   * signature (and the fully signed bytes when the server sends them back), or
+   * null when the sponsor certainly did not send it (so the trader may pay instead).
+   * Throws when the outcome is unknown, so we never send the same trade twice.
+   */
+  const relay = useCallback(async (signed: Transaction): Promise<{ sig: string; raw: Uint8Array | null } | null> => {
+    let r: Response;
+    try {
+      r = await fetch("/api/sponsor", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tx: signed.serialize({ requireAllSignatures: false }).toString("base64") }),
+      });
+    } catch {
+      throw unknownStatus(null);
+    }
+    const j = (await r.json().catch(() => ({}))) as { sig?: string; tx?: string; error?: string; logs?: string[] };
+    if (r.ok && j.sig) {
+      let raw: Uint8Array | null = null;
+      try {
+        raw = j.tx ? fromB64(j.tx) : null;
+      } catch {
+        raw = null;
+      }
+      return { sig: j.sig, raw };
+    }
+    if (r.status === 422) throw Object.assign(new Error(j.error ?? "Simulation failed"), { logs: j.logs ?? [] });
+    if (SPONSOR_NOT_SENT.has(r.status)) return null;
+    throw unknownStatus(r.status);
+  }, []);
+
+  /** Signs with the wallet and broadcasts ourselves, so the same bytes can be rebroadcast. */
+  const signAndSend = useCallback(
+    async (tx: Transaction): Promise<{ sig: string; raw: Uint8Array | null }> => {
+      if (wallet.signTransaction) {
+        const raw = (await wallet.signTransaction(tx)).serialize();
+        const sig = await connection.sendRawTransaction(raw, { skipPreflight: true });
+        return { sig, raw };
+      }
+      return { sig: await wallet.sendTransaction(tx, connection, { skipPreflight: true }), raw: null };
+    },
+    [wallet, connection],
+  );
+
   const send = useCallback(
-    async (title: string, ixsFor: TransactionInstruction[] | ((payer: PublicKey) => TransactionInstruction[]), done: string, units = 600_000) => {
+    async (title: string, ixsFor: TransactionInstruction[] | ((payer: PublicKey) => TransactionInstruction[]), done: string | ((after: Snapshot | null) => string), units = 600_000) => {
       if (!owner) throw new Error("Connect a wallet first");
       // Some instructions (creating token accounts) name the fee payer, so they are built per payer.
       const ixsWith = (payer: PublicKey) => (typeof ixsFor === "function" ? ixsFor(payer) : ixsFor);
       const ixs = ixsWith(owner);
       const id = toast.push({ kind: "pending", title, detail: "Confirm in your wallet…" });
+      let sig: string | null = null;
       try {
         const build = (payer: PublicKey) => {
           const t = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ...ixsWith(payer));
@@ -106,41 +209,56 @@ export function useActions() {
         const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
         const walletSigns = ixs.some((ix) => ix.keys.some((k) => k.isSigner && k.pubkey.equals(owner)));
         const sponsor = walletSigns && ixs.every((ix) => SPONSORABLE.some((p) => ix.programId.equals(p))) && wallet.signTransaction ? await sponsorKey() : null;
-        let sig: string | null = null;
+        let raw: Uint8Array | null = null;
+        let sponsored = false;
         if (sponsor) {
           // Gasless: Unsettled pays the network fee, the trader signs as usual.
           const tx = build(sponsor);
           const sim = await connection.simulateTransaction(tx);
           if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
-          const signed = await wallet.signTransaction!(tx);
-          const r = await fetch("/api/sponsor", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ tx: signed.serialize({ requireAllSignatures: false }).toString("base64") }),
-          });
-          const j = (await r.json().catch(() => ({}))) as { sig?: string; error?: string; logs?: string[] };
-          if (j.sig) sig = j.sig;
-          else if (r.status === 422) throw Object.assign(new Error(j.error ?? "Simulation failed"), { logs: j.logs ?? [] });
-          // Any other sponsor problem (off, rate-limited, down): fall back to paying the fee yourself.
+          const sent = await relay(await wallet.signTransaction!(tx));
+          // null: the sponsor is off, rate limited or refused before sending, so paying yourself can't double-send.
+          if (sent) {
+            sig = sent.sig;
+            raw = sent.raw;
+            sponsored = true;
+          }
         }
         if (!sig) {
           const tx = build(owner);
           const sim = await connection.simulateTransaction(tx);
           if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
-          sig = await wallet.sendTransaction(tx, connection, { skipPreflight: true });
+          ({ sig, raw } = await signAndSend(tx));
         }
-        toast.update(id, { detail: sponsor && sig ? "Submitted, network fee covered by Unsettled. Confirming…" : "Submitted. Waiting for confirmation…", sig });
-        const res = await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
-        if (res.value.err) throw new Error(JSON.stringify(res.value.err));
-        toast.update(id, { kind: "ok", title: done, detail: await summarise(sig), sig });
-        await refresh();
+        toast.update(id, { detail: sponsored ? "Submitted, network fee covered by Unsettled. Confirming…" : "Submitted. Waiting for confirmation…", sig });
+        await land(sig, raw, blockhash, lastValidBlockHeight);
+        const after = await refresh();
+        const doneTitle = typeof done === "function" ? done(after) : done;
+        toast.update(id, { kind: "ok", title: doneTitle, detail: await summarise(sig), sig });
         return sig;
       } catch (e) {
-        toast.update(id, { kind: "error", title: "Transaction failed", detail: friendlyError(e) });
+        toast.update(id, { kind: "error", title: "Transaction failed", detail: friendlyError(e), ...(sig ? { sig } : {}) });
+        if (e && typeof e === "object") TOASTED.add(e);
         throw e;
       }
     },
-    [owner, toast, connection, wallet, refresh, summarise],
+    [owner, toast, connection, wallet, refresh, summarise, relay, signAndSend, land],
+  );
+
+  /** Runs a user action; any failure that hasn't shown a toast yet (thrown before send) gets one. */
+  const guard = useCallback(
+    async <T,>(title: string, f: () => Promise<T>): Promise<T> => {
+      try {
+        return await f();
+      } catch (e) {
+        if (!(e && typeof e === "object" && TOASTED.has(e))) {
+          toast.push({ kind: "error", title, detail: friendlyError(e) });
+          if (e && typeof e === "object") TOASTED.add(e);
+        }
+        throw e;
+      }
+    },
+    [toast],
   );
 
   /**
@@ -168,29 +286,24 @@ export function useActions() {
             if (sim.value.err) throw Object.assign(new Error(JSON.stringify(sim.value.err)), { logs: sim.value.logs ?? [] });
           }
         };
-        const signAll = (txs: Transaction[]) => (wallet.signAllTransactions ? wallet.signAllTransactions(txs) : Promise.all(txs.map((t) => wallet.signTransaction!(t))));
-        const sponsor = wallet.signTransaction ? await sponsorKey() : null;
+        const { signAllTransactions, signTransaction } = wallet;
+        if (!signAllTransactions && !signTransaction) throw new Error("This wallet can't sign transactions for sending in a batch. Try another wallet.");
+        const signAll = (txs: Transaction[]) => (signAllTransactions ? signAllTransactions(txs) : Promise.all(txs.map((t) => signTransaction!(t))));
+        const sponsor = signTransaction ? await sponsorKey() : null;
         let rest = parts.length;
         if (sponsor) {
           const txs = build(sponsor);
           await check(txs);
           const signed = await signAll(txs);
           for (const tx of signed) {
-            const r = await fetch("/api/sponsor", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ tx: tx.serialize({ requireAllSignatures: false }).toString("base64") }),
-            });
-            const j = (await r.json().catch(() => ({}))) as { sig?: string; error?: string; logs?: string[] };
-            if (!j.sig) {
-              if (r.status === 422) throw Object.assign(new Error(j.error ?? "Simulation failed"), { logs: j.logs ?? [] });
-              break; // sponsor off or rate-limited: pay the rest yourself
-            }
-            const res = await connection.confirmTransaction({ signature: j.sig, blockhash, lastValidBlockHeight }, "confirmed");
-            if (res.value.err) throw new Error(JSON.stringify(res.value.err));
-            sigs.push(j.sig);
+            const sent = await relay(tx);
+            // null: the sponsor certainly didn't send this one, so pay for it and the rest yourself.
+            if (!sent) break;
+            toast.update(id, { detail: `${sigs.length} of ${parts.length} confirmed. Confirming the next…`, sig: sent.sig });
+            await land(sent.sig, sent.raw, blockhash, lastValidBlockHeight);
+            sigs.push(sent.sig);
             rest--;
-            toast.update(id, { detail: `${sigs.length} of ${parts.length} confirmed, network fee covered by Unsettled`, sig: j.sig });
+            toast.update(id, { detail: `${sigs.length} of ${parts.length} confirmed, network fee covered by Unsettled`, sig: sent.sig });
           }
         }
         if (rest > 0) {
@@ -204,9 +317,9 @@ export function useActions() {
           await check(txs);
           const signed = await signAll(txs);
           for (const tx of signed) {
-            const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
-            const res = await connection.confirmTransaction({ signature: sig, blockhash: bh, lastValidBlockHeight: lv }, "confirmed");
-            if (res.value.err) throw new Error(JSON.stringify(res.value.err));
+            const raw = tx.serialize();
+            const sig = await connection.sendRawTransaction(raw, { skipPreflight: true });
+            await land(sig, raw, bh, lv);
             sigs.push(sig);
             toast.update(id, { detail: `${sigs.length} of ${parts.length} confirmed`, sig });
           }
@@ -217,11 +330,12 @@ export function useActions() {
       } catch (e) {
         const partial = sigs.length ? ` (${sigs.length} of ${parts.length} legs went through; you can sell them below)` : "";
         toast.update(id, { kind: "error", title: "Transaction failed", detail: friendlyError(e) + partial, sig: sigs.at(-1) });
+        if (e && typeof e === "object") TOASTED.add(e);
         await refresh();
         throw e;
       }
     },
-    [owner, toast, connection, wallet, refresh],
+    [owner, toast, connection, wallet, refresh, relay, land],
   );
 
   /** Instructions that make sure the wallet has a trader slot; returns the slot to use. */
@@ -253,15 +367,17 @@ export function useActions() {
   );
 
   const deposit = useCallback(
-    async (micro: number) => {
-      const { slot: s, ixs } = await ensureSlot();
-      return send("Depositing USDC", [...ixs, await depositIx(s, micro)], "Deposit confirmed");
-    },
-    [ensureSlot, depositIx, send],
+    (micro: number) =>
+      guard("Deposit failed", async () => {
+        const { slot: s, ixs } = await ensureSlot();
+        return send("Depositing USDC", [...ixs, await depositIx(s, micro)], "Deposit confirmed");
+      }),
+    [ensureSlot, depositIx, send, guard],
   );
 
   const withdraw = useCallback(
-    async (micro: number) => {
+    (micro: number) => guard("Withdrawal failed", async () => {
+      if (!owner || slot < 0) throw new Error("No account to withdraw from yet");
       const ix = await program.methods
         .withdraw(slot, new BN(micro))
         .accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA, vault: VAULT_PDA, userCollateral: userUsdc!, tokenProgram: TOKEN_PROGRAM_ID })
@@ -270,13 +386,14 @@ export function useActions() {
       const exists = !!(await connection.getAccountInfo(userUsdc!).catch(() => null));
       const ixs = exists ? [ix] : [createAssociatedTokenAccountIdempotentInstruction(owner!, userUsdc!, owner!, USDC_MINT), ix];
       return send("Withdrawing USDC", ixs, "Withdrawal confirmed");
-    },
-    [program, slot, owner, userUsdc, send, connection],
+    }),
+    [program, slot, owner, userUsdc, send, connection, guard],
   );
 
   /** Place an order, depositing `depositMicro` first in the same transaction if given. */
   const placeOrder = useCallback(
-    async (side: Side, priceBps: number, qty: number, ioc: boolean, depositMicro = 0, label?: string, triggers?: { tpBps: number; slBps: number }) => {
+    (side: Side, priceBps: number, qty: number, ioc: boolean, depositMicro = 0, label?: string, triggers?: { tpBps: number; slBps: number }) =>
+      guard("Order failed", async () => {
       const { slot: s, ixs } = await ensureSlot();
       if (depositMicro > 0) ixs.push(await depositIx(s, depositMicro));
       ixs.push(await orderIx(s, side, priceBps, qty, ioc));
@@ -286,43 +403,66 @@ export function useActions() {
       }
       const verb = side === "buy" ? "Long" : "Short";
       return send(label ?? `${verb} ${qty.toLocaleString()} FEAR30`, ixs, label ? `${label}: done` : `${verb} order placed`);
-    },
-    [ensureSlot, depositIx, orderIx, send, program, owner],
+    }),
+    [ensureSlot, depositIx, orderIx, send, program, owner, guard],
   );
 
   const cancel = useCallback(
-    async (orderId: number) => {
-      const ix = await program.methods.cancelOrder(slot, new BN(orderId)).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction();
-      return send(orderId === 0 ? "Cancelling all orders" : "Cancelling order", [ix], "Cancelled");
-    },
-    [program, slot, owner, send],
+    (orderId: number) =>
+      guard("Cancel failed", async () => {
+        if (!owner || slot < 0) throw new Error("No account yet");
+        const ix = await program.methods.cancelOrder(slot, new BN(orderId)).accountsPartial({ owner, perp: PERP_PDA, index: INDEX_PDA }).instruction();
+        return send(orderId === 0 ? "Cancelling all orders" : "Cancelling order", [ix], "Cancelled");
+      }),
+    [program, slot, owner, send, guard],
   );
 
-  const closePosition = useCallback(async () => {
-    if (!snap?.perp || !snap.index || slot < 0) return;
-    const pos = snap.perp.traders[slot].position;
-    if (pos === 0) return;
-    const side: Side = pos > 0 ? "sell" : "buy";
-    const qty = Math.abs(pos);
-    const limit = sweepLimit(side, qty, snap.perp, snap.index.emaBps, 0.03);
-    if (limit === null) throw new Error("The book is empty on that side right now");
-    const cancelIx = await program.methods.cancelOrder(slot, new BN(0)).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction();
-    return send("Closing position", [cancelIx, await orderIx(slot, side, limit, qty, true)], "Position closed");
-  }, [snap, slot, program, owner, orderIx, send]);
+  /**
+   * Close the position at market (IOC sweeping the book, 3% slippage cap), or
+   * just `qty` of it. A full close cancels your resting orders first in the same
+   * transaction; a partial one leaves them (they then use up matching iterations).
+   */
+  const closePosition = useCallback(
+    (qty?: number) =>
+      guard("Couldn't close the position", async () => {
+        if (!owner || !snap?.perp || !snap.index || slot < 0) throw new Error("Market not loaded");
+        const pos = snap.perp.traders[slot].position;
+        if (pos === 0) throw new Error("You have no open position");
+        const side: Side = pos > 0 ? "sell" : "buy";
+        const full = qty === undefined || qty >= Math.abs(pos);
+        const size = full ? Math.abs(pos) : Math.max(1, Math.floor(qty));
+        const limit = sweepLimit(side, size, snap.perp, snap.index.emaBps, 0.03, slot, full);
+        if (limit === null) throw new Error("The book is empty on that side right now");
+        const ixs: TransactionInstruction[] = [];
+        if (full) ixs.push(await program.methods.cancelOrder(slot, new BN(0)).accountsPartial({ owner, perp: PERP_PDA, index: INDEX_PDA }).instruction());
+        ixs.push(await orderIx(slot, side, limit, size, true));
+        const target = Math.abs(pos) - size; // contracts left if everything fills
+        return send(full ? "Closing position" : `Closing ${size.toLocaleString()}`, ixs, (after) => {
+          const now = after?.perp?.traders[slot]?.position;
+          if (now === undefined) return full ? "Close confirmed" : `Close ${size.toLocaleString()}: confirmed`;
+          const left = Math.abs(now);
+          if (left <= target) return full ? "Position closed" : `Closed ${size.toLocaleString()}`;
+          return `Partly closed, ${left.toLocaleString()} contracts left`;
+        });
+      }),
+    [snap, slot, program, owner, orderIx, send, guard],
+  );
 
   /** Take-profit / stop-loss levels on the smoothed FEAR30, in bps (0 = off). */
   const setTriggers = useCallback(
-    async (tpBps: number, slBps: number) => {
-      const ix = await program.methods.setTriggers(slot, tpBps, slBps).accountsPartial({ owner: owner!, perp: PERP_PDA, index: INDEX_PDA }).instruction();
-      const label = tpBps || slBps ? `TP ${tpBps ? (tpBps / 100).toFixed(2) : "off"} · SL ${slBps ? (slBps / 100).toFixed(2) : "off"}` : "TP/SL removed";
-      return send("Setting TP/SL", [ix], label);
-    },
-    [program, slot, owner, send],
+    (tpBps: number, slBps: number) =>
+      guard("Couldn't set TP/SL", async () => {
+        if (!owner || slot < 0) throw new Error("No account yet");
+        const ix = await program.methods.setTriggers(slot, tpBps, slBps).accountsPartial({ owner, perp: PERP_PDA, index: INDEX_PDA }).instruction();
+        const label = tpBps || slBps ? `TP ${tpBps ? (tpBps / 100).toFixed(2) : "off"} · SL ${slBps ? (slBps / 100).toFixed(2) : "off"}` : "TP/SL removed";
+        return send("Setting TP/SL", [ix], label);
+      }),
+    [program, slot, owner, send, guard],
   );
 
   /** Anyone can settle an expired ladder from Pyth: one resolve per unresolved strike. */
   const resolveLadder = useCallback(
-    async (l: LadderState) => {
+    (l: LadderState) => guard("Couldn't settle the ladder", async () => {
       const ixs: TransactionInstruction[] = [];
       for (const s of l.strikes) {
         if (!s.created || s.resolved) continue;
@@ -335,8 +475,8 @@ export function useActions() {
       }
       if (!ixs.length) return;
       return send(`Settling ladder #${l.id} from Pyth`, ixs, `Ladder #${l.id} settled`, 1_000_000);
-    },
-    [program, send],
+    }),
+    [program, send, guard],
   );
 
   /** Localnet only: mint test USDC and SOL to the connected wallet via Surfpool cheatcodes. */
@@ -358,33 +498,58 @@ export function useActions() {
     }
   }, [owner, connection, toast, refresh]);
 
+  // ---- Send USDC out of the wallet (email users cashing out to an exchange or another wallet)
+  const sendUsdc = useCallback(
+    (to: PublicKey, micro: number) =>
+      guard("Send failed", () => {
+        const dest = getAssociatedTokenAddressSync(USDC_MINT, to);
+        const label = `$${(micro / 1e6).toFixed(2)} USDC`;
+        const short = `${to.toBase58().slice(0, 4)}…${to.toBase58().slice(-4)}`;
+        return send(
+          `Sending ${label}`,
+          (payer) => [
+            createAssociatedTokenAccountIdempotentInstruction(payer, dest, to, USDC_MINT),
+            createTransferCheckedInstruction(userUsdc!, USDC_MINT, dest, owner!, BigInt(micro), 6),
+          ],
+          `Sent ${label} to ${short}`,
+          100_000,
+        );
+      }),
+    [send, owner, userUsdc, guard],
+  );
+
   // ---- Crash cover: pm-AMM ladder outcome tokens
   const buyCover = useCallback(
     (m: MarketKeys, side: Outcome, usdcMicro: bigint, minOut: bigint, label: string) =>
-      send(`Buying ${label}`, (payer) => buyIxs(owner!, payer, m, side, usdcMicro, minOut), `Bought ${label}`, SWAP_UNITS),
-    [send, owner],
+      guard("Purchase failed", () => send(`Buying ${label}`, (payer) => buyIxs(owner!, payer, m, side, usdcMicro, minOut), `Bought ${label}`, SWAP_UNITS)),
+    [send, owner, guard],
   );
   const sellCover = useCallback(
     (m: MarketKeys, side: Outcome, tokens: bigint, minOut: bigint, label: string) =>
-      send(`Selling ${label}`, (payer) => sellIxs(owner!, payer, m, side, tokens, minOut), `Sold ${label}`, SWAP_UNITS),
-    [send, owner],
+      guard("Sale failed", () => send(`Selling ${label}`, (payer) => sellIxs(owner!, payer, m, side, tokens, minOut), `Sold ${label}`, SWAP_UNITS)),
+    [send, owner, guard],
   );
   const claimCover = useCallback(
-    (m: MarketKeys, tokens: bigint, label: string) => send(`Claiming ${label}`, claimIxs(owner!, m, tokens), `Claimed ${label}`, 200_000),
-    [send, owner],
+    (m: MarketKeys, tokens: bigint, label: string) => guard("Claim failed", async () => send(`Claiming ${label}`, claimIxs(owner!, m, tokens), `Claimed ${label}`, 200_000)),
+    [send, owner, guard],
   );
 
   /** Big move / Range: one buy per leg, each its own transaction, one approval. */
   const buyBundle = useCallback(
     (legs: { m: MarketKeys; side: Outcome; usdcMicro: bigint; minOut: bigint }[], label: string) =>
-      sendMany(
-        `Buying ${label}`,
-        legs.map((l) => (payer: PublicKey) => buyIxs(owner!, payer, l.m, l.side, l.usdcMicro, l.minOut)),
-        `Bought ${label}`,
-        SWAP_UNITS,
+      guard("Purchase failed", () =>
+        sendMany(
+          `Buying ${label}`,
+          legs.map((l) => (payer: PublicKey) => buyIxs(owner!, payer, l.m, l.side, l.usdcMicro, l.minOut)),
+          `Bought ${label}`,
+          SWAP_UNITS,
+        ),
       ),
-    [sendMany, owner],
+    [sendMany, owner, guard],
   );
 
-  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, buyCover, sellCover, claimCover, buyBundle, connected: !!owner };
+  /** Wraps a caller's own pre-send step (e.g. a fresh quote) so its failure shows a toast too. */
+  const report = guard;
+
+  return { deposit, withdraw, placeOrder, cancel, closePosition, setTriggers, resolveLadder, faucet, buyCover, sellCover, claimCover, buyBundle, sendUsdc, report, connected: !!owner };
 }

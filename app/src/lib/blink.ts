@@ -1,6 +1,7 @@
 // Solana Actions (Blinks): shared headers and helpers for the Crash cover action.
 import { Connection, PublicKey } from "@solana/web3.js";
-import { fetchSnapshot, type LadderState, type StrikeRow } from "./chain";
+import { type LadderState, type StrikeRow } from "./chain";
+import { snapshot } from "./publicApi";
 import { CLUSTER, RPC_URL } from "./config";
 
 export const ACTION_HEADERS = {
@@ -25,8 +26,9 @@ export const fmtDateUtc = (ts: number) =>
 export type Pick = { ladder: LadderState; strike: StrikeRow; now: number; spotMicro: number | null };
 
 /** The requested market if it's a live Unsettled ladder strike, or the default: deepest crash strike of the nearest ladder. */
-export async function findStrike(c: Connection, market: string | null): Promise<Pick | null> {
-  const snap = await fetchSnapshot(c);
+export async function findStrike(market: string | null): Promise<Pick | null> {
+  // Shared 5-second snapshot, so Blink unfurls cost one RPC read however many people view them.
+  const snap = await snapshot();
   const live = snap.ladders
     .filter((l) => !l.settled && l.expiryTs - snap.now > MIN_LEFT_SECS)
     .map((l) => ({ l, strikes: l.strikes.filter((s) => s.created && !s.resolved && s.probBelow !== null) }))

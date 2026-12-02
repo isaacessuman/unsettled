@@ -79,6 +79,18 @@ pub fn oi_cap(depth_micro: u64, index_bps: i128, oi_depth_bps: u32, hard_cap: u6
     (by_depth.max(0) as u64).min(hard_cap)
 }
 
+/// Unit tests below were written with 1-lot books; the deployed program (and the
+/// LiteSVM tests, which run it) use the real minimum.
+#[cfg(not(test))]
+const REST_MIN: u64 = MIN_RESTING_QTY;
+#[cfg(test)]
+const REST_MIN: u64 = 1;
+
+/// Whether an unfilled remainder goes on the book.
+pub fn rests(remaining: u64, ioc: bool, min: u64) -> bool {
+    remaining > 0 && !ioc && remaining >= min
+}
+
 impl Perp {
     pub fn trader(&self, slot: u16) -> Result<&Trader> {
         let t = self.traders.get(slot as usize).ok_or(ErrorCode::InvalidTraderSlot)?;
@@ -86,14 +98,13 @@ impl Perp {
         Ok(t)
     }
 
-    /// Mid of the book if both sides exist, else last trade, else the index;
-    /// clamped to index ± 20%.
+    /// Mid of the book if both sides exist, else the index; clamped to index ± 5%.
+    /// (Not the last trade: a 1-lot wash trade would set it for free.)
     pub fn mark_bps(&self, index_bps: i128) -> i128 {
         let best_bid = self.bids.iter().filter(|o| o.id != 0).map(|o| o.price_bps).max();
         let best_ask = self.asks.iter().filter(|o| o.id != 0).map(|o| o.price_bps).min();
         let raw = match (best_bid, best_ask) {
             (Some(b), Some(a)) => (b as i128 + a as i128) / 2,
-            _ if self.last_trade_bps > 0 => self.last_trade_bps as i128,
             _ => index_bps,
         };
         let band = index_bps * MARK_BAND_BPS / BPS;
@@ -305,7 +316,8 @@ impl Perp {
             out.fee = fee_total as i64;
         }
 
-        if remaining > 0 && !ioc {
+        // Remainders too small to rest are dropped, like an IOC (see MIN_RESTING_QTY).
+        if rests(remaining, ioc, REST_MIN) {
             let book = match side {
                 OrderSide::Bid => &mut self.bids,
                 OrderSide::Ask => &mut self.asks,
@@ -412,14 +424,30 @@ impl Perp {
         self.settle_funding(ti);
         self.settle_funding(li);
         let pos = self.traders[ti].position as i128;
-        require!(pos != 0, ErrorCode::NotLiquidatable);
+        // A flat account left with a negative balance (a maker filled while underwater, or
+        // funding) is written off against insurance, then bad debt, so claims stay honest.
+        if pos == 0 {
+            let c = self.traders[ti].collateral + self.traders[ti].quote;
+            require!(c < 0, ErrorCode::NotLiquidatable);
+            self.cancel_all(target);
+            let deficit = -c;
+            let insurance_used = deficit.min(self.insurance.max(0));
+            self.insurance -= insurance_used;
+            let bad = deficit - insurance_used;
+            self.bad_debt += bad;
+            self.traders[ti].collateral = 0;
+            self.traders[ti].quote = 0;
+            return Ok(LiqResult { contracts: 0, fee: 0, insurance_used, bad_debt: bad });
+        }
         require!(self.equity(ti, risk.index_bps) < self.maintenance_margin(ti, risk.index_bps), ErrorCode::NotLiquidatable);
 
         self.cancel_all(target);
         self.apply_trade(ti, -pos, risk.index_bps)?;
         self.apply_trade(li, pos, risk.index_bps)?;
 
-        let fee = ceil_div(notional(pos.abs(), risk.index_bps) * self.liq_fee_bps as i128, BPS);
+        // The fee can't exceed what the account still has: otherwise the liquidator's half
+        // would come out of insurance.
+        let fee = ceil_div(notional(pos.abs(), risk.index_bps) * self.liq_fee_bps as i128, BPS).min((self.traders[ti].collateral as i128).max(0));
         let to_liquidator = fee / 2;
         self.traders[ti].collateral = to_i64(self.traders[ti].collateral as i128 - fee)?;
         self.traders[li].collateral = to_i64(self.traders[li].collateral as i128 + to_liquidator)?;
@@ -622,11 +650,16 @@ mod tests {
         p.last_funding_ts = 1;
         tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_800, 10, false, &risk(1))).unwrap();
         tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_800, 10, false, &risk(1))).unwrap();
-        // Book empty, last trade 8_800 → mark 8_800 vs index 8_000 for one hour.
-        p.accrue_funding(&risk(3_601));
+        // Book empty: the mark is the index (a last trade is free to fake), so no funding.
+        p.accrue_funding(&risk(1_801));
+        assert_eq!(p.cum_funding, 0);
+        // Quotes around 8_800 → mid 8_800, clamped to index + 5% = 8_400, for one hour.
+        tx(&mut p, |p| p.place_order(2, OrderSide::Bid, 8_750, 5, false, &risk(1_801))).unwrap();
+        tx(&mut p, |p| p.place_order(2, OrderSide::Ask, 8_850, 5, false, &risk(1_801))).unwrap();
+        p.accrue_funding(&risk(5_401));
         p.settle_funding(0);
         p.settle_funding(1);
-        let hourly = notional(10, 800) / 24; // gap closes over a day
+        let hourly = notional(10, 400) / 24; // gap closes over a day
         assert!((100_000_000 - p.traders[0].collateral as i128 - hourly).abs() <= 1);
         assert!((p.traders[1].collateral as i128 - 100_000_000 - hourly).abs() <= 1);
         check_invariants(&p, 300_000_000);
@@ -694,6 +727,26 @@ mod tests {
         assert_eq!(tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 51, true, &r)).unwrap_err(), ErrorCode::OpenInterestCap.into());
         tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 50, true, &r)).unwrap();
         assert_eq!(p.open_interest, 50);
+    }
+
+    #[test]
+    fn small_remainders_do_not_rest() {
+        assert!(!rests(MIN_RESTING_QTY - 1, false, MIN_RESTING_QTY));
+        assert!(rests(MIN_RESTING_QTY, false, MIN_RESTING_QTY));
+        assert!(!rests(MIN_RESTING_QTY, true, MIN_RESTING_QTY), "IOC never rests");
+        assert!(!rests(0, false, MIN_RESTING_QTY));
+    }
+
+    #[test]
+    fn flat_negative_balance_is_written_off() {
+        let mut p = perp(2);
+        p.insurance = 3_000_000;
+        p.traders[0].collateral = -5_000_000; // e.g. funding pushed a flat maker under water
+        let out = tx(&mut p, |p| p.liquidate(0, 1, &risk(1))).unwrap();
+        assert_eq!((out.contracts, out.insurance_used, out.bad_debt), (0, 3_000_000, 2_000_000));
+        assert_eq!((p.traders[0].collateral, p.insurance, p.bad_debt), (0, 0, 2_000_000));
+        // A flat account with money in it is not touchable.
+        assert_eq!(tx(&mut p, |p| p.liquidate(1, 0, &risk(1))).unwrap_err(), ErrorCode::NotLiquidatable.into());
     }
 
     /// Tiny deterministic RNG so the fuzz run is reproducible.

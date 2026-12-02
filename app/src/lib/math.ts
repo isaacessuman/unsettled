@@ -1,6 +1,9 @@
 // Client mirror of the on-chain risk engine (programs/unsettled/src/perp.rs) and
 // index math (fear.rs). Everything in micro-USDC and basis points of FEAR30.
-import { BPS, FUNDING_SCALE, LOT_MICRO_PER_BP, MARK_BAND_BPS } from "./config";
+import { BPS, FUNDING_PERIOD_SECS, FUNDING_SCALE, LOT_MICRO_PER_BP, MARK_BAND_BPS } from "./config";
+
+/** Program constant MAX_FUNDING_STEP_SECS: accrue_funding counts at most this many seconds per call. */
+const MAX_FUNDING_STEP_SECS = 3_600;
 import type { PerpState, TraderState } from "./chain";
 
 export const notional = (qty: number, bps: number) => qty * bps * LOT_MICRO_PER_BP;
@@ -48,8 +51,100 @@ export function maintenanceMargin(p: PerpState, t: TraderState, indexBps: number
   return Math.ceil((notional(Math.abs(t.position), indexBps) * p.mmBps) / BPS);
 }
 
-export function freeCollateral(p: PerpState, t: TraderState, slot: number, indexBps: number) {
-  return Math.min(equity(p, t, indexBps), t.collateral) - initialMargin(p, t, slot, indexBps);
+/** Funding (cum_funding units) accrue_funding would add by `now` at the current mark/index premium. */
+export function accruedFundingDelta(p: PerpState, indexBps: number, now: number) {
+  if (!now || p.lastFundingTs <= 0) return 0;
+  const dt = Math.min(Math.max(now - p.lastFundingTs, 0), MAX_FUNDING_STEP_SECS);
+  return Math.trunc(((markBps(p, indexBps) - indexBps) * LOT_MICRO_PER_BP * FUNDING_SCALE * dt) / FUNDING_PERIOD_SECS);
+}
+
+/**
+ * Funding the trader will owe (positive) once the program settles it: what is
+ * pending against `cumFunding`, plus what accrues from `lastFundingTs` to `now`.
+ * Accrual that would be in the trader's favour is ignored, to stay conservative.
+ */
+export function owedFunding(p: PerpState, t: TraderState, indexBps: number, now?: number) {
+  const pending = pendingFunding(p, t);
+  if (!now) return pending;
+  const accrued = t.position * accruedFundingDelta(p, indexBps, now);
+  return pending + (accrued > 0 ? Math.ceil(accrued / FUNDING_SCALE) : 0);
+}
+
+/**
+ * Mirror of withdraw: funding is settled first (collateral -= owed), then
+ * free = min(equity, collateral) − IM. Pass `now` (chain time, plus some lead
+ * for the transaction to land) to include funding accrued since the last update.
+ */
+export function freeCollateral(p: PerpState, t: TraderState, slot: number, indexBps: number, now?: number) {
+  const owed = owedFunding(p, t, indexBps, now);
+  const collateral = t.collateral - owed;
+  const eq = collateral + t.quote + notional(t.position, indexBps);
+  return Math.min(eq, collateral) - initialMargin(p, t, slot, indexBps);
+}
+
+/** "Max" for a withdrawal: rounded down to the cent, less $0.01 so funding that ticks on meanwhile can't push it over. */
+export function maxWithdrawMicro(free: number) {
+  return Math.max(0, Math.floor(free / 1e4) * 1e4 - 1e4);
+}
+
+/** Program constant MAX_FILLS: matching iterations per order (self-trade cancels use one too). */
+export const MAX_FILLS = 8;
+
+export type BookFill = { maker: number; qty: number; priceBps: number };
+
+/**
+ * Mirror of perp::place_order matching for a taker at `slot`: price-time
+ * priority, crossing `limitBps` (or the order band edge), at most MAX_FILLS
+ * iterations. The taker's own crossing orders are cancelled by self-trade
+ * prevention but still use an iteration, unless `ownCancelled` (they were
+ * cancelled earlier in the same transaction).
+ */
+export function walkBook(
+  book: { bids: { qty: number; priceBps: number; trader: number }[]; asks: { qty: number; priceBps: number; trader: number }[] },
+  side: "buy" | "sell",
+  qty: number,
+  slot: number,
+  limitBps: number,
+  ownCancelled = false,
+) {
+  const levels = side === "buy" ? book.asks : book.bids;
+  const fills: BookFill[] = [];
+  let left = qty;
+  let iters = 0;
+  for (const o of levels) {
+    if (left <= 0 || iters >= MAX_FILLS) break;
+    if (side === "buy" ? o.priceBps > limitBps : o.priceBps < limitBps) break;
+    if (o.trader === slot) {
+      if (!ownCancelled) iters++;
+      continue;
+    }
+    iters++;
+    const take = Math.min(left, o.qty);
+    fills.push({ maker: o.trader, qty: take, priceBps: o.priceBps });
+    left -= take;
+  }
+  const filled = qty - left;
+  const cost = fills.reduce((s, f) => s + f.qty * f.priceBps, 0);
+  return { fills, filled, avgBps: filled > 0 ? cost / filled : null, lastBps: fills.at(-1)?.priceBps ?? null };
+}
+
+/** Open interest (sum of long positions) after the taker at `slot` trades `fills` on `side`. */
+export function oiAfterFills(p: PerpState, slot: number, side: "buy" | "sell", fills: BookFill[]) {
+  const pos = new Map<number, number>();
+  const get = (i: number) => pos.get(i) ?? p.traders[i]?.position ?? 0;
+  let oi = p.openInterest;
+  const apply = (i: number, d: number) => {
+    const old = get(i);
+    const next = old + d;
+    oi += Math.max(next, 0) - Math.max(old, 0);
+    pos.set(i, next);
+  };
+  const sign = side === "buy" ? 1 : -1;
+  for (const f of fills) {
+    apply(slot, sign * f.qty);
+    apply(f.maker, -sign * f.qty);
+  }
+  return oi;
 }
 
 /** FEAR30 level (bps) at which equity == maintenance margin, or null if none in range. */

@@ -26,6 +26,7 @@ const { Connection, Keypair, PublicKey, SystemProgram, ComputeBudgetProgram, LAM
 const RPC = process.env.RPC || "http://127.0.0.1:8899";
 const TICK = Number(process.env.TICK || 15);
 const PM_AMM = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
+const ACCRUE = Buffer.from([23, 76, 128, 149, 229, 247, 72, 228]); // pm-AMM accrue()
 const MPL = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 const TOKEN = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
@@ -114,13 +115,22 @@ async function main() {
     const t = await now();
     for (const l of ladders) {
       const lad = await program.account.ladder.fetch(l);
-      if (lad.expiryTs.toNumber() - t < 3600) continue;
+      // The index ignores ladders inside a day of expiry (MIN_SECS_TO_EXPIRY).
+      if (lad.expiryTs.toNumber() - t < 86_400) continue;
       live.push(l);
     }
     for (const l of live.slice(-2)) {
       remaining.push({ pubkey: l, isSigner: false, isWritable: false });
       const lad = await program.account.ladder.fetch(l);
       for (let i = 0; i < lad.strikeCount; i++) if (lad.createdMask & (1 << i)) remaining.push({ pubkey: lad.markets[i], isSigner: false, isWritable: false });
+    }
+    // Bring each pool's time decay up to date first, so the index prices what the pool holds now.
+    const markets = remaining.filter((r) => !ladders.some((l) => l.equals(r.pubkey))).map((r) => r.pubkey);
+    for (let i = 0; i < markets.length; i += 2) { // ~500k CU each
+      const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_200_000 }), ...markets.slice(i, i + 2).map((m) => new anchor.web3.TransactionInstruction({
+        programId: PM_AMM, keys: [{ pubkey: m, isSigner: false, isWritable: true }], data: ACCRUE,
+      })));
+      await provider.sendAndConfirm(tx).catch((e) => console.warn("accrue skipped:", e.message.slice(0, 120)));
     }
     await program.methods.updateIndex(Math.min(live.length, 2))
       .accountsPartial({ config, index, priceUpdate: PYTH_SOL_USD })

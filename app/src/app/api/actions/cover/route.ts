@@ -4,6 +4,7 @@ import { ComputeBudgetProgram, LAMPORTS_PER_SOL, PublicKey, Transaction } from "
 import { ACTION_HEADERS, actionError, clusterNote, conn, findStrike, fmtDateUtc, isKey, usdK, type Pick } from "@/lib/blink";
 import { buyIxs, DIR, parseMarketKeys, quote, SWAP_UNITS, type Outcome } from "@/lib/cover";
 import { USDC_MINT } from "@/lib/config";
+import { allowed } from "@/lib/publicApi";
 
 /**
  * Crash cover as a Solana Action (Blink): buy "SOL below $K on date T" (or "stays above")
@@ -25,13 +26,14 @@ export function OPTIONS() {
 
 export async function GET(req: Request) {
   await dynamicRequest();
+  if (!allowed(req, "blink", 120)) return actionError("Too many requests, try again in a minute", 429);
   const url = new URL(req.url);
   const side = sideOf(url.searchParams.get("side"));
   const market = url.searchParams.get("market");
   if (market && !isKey(market)) return actionError("Unknown market");
   let p: Pick | null;
   try {
-    p = await findStrike(conn(), market);
+    p = await findStrike(market);
   } catch {
     return actionError("Network unavailable, try again shortly", 503);
   }
@@ -80,6 +82,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  if (!allowed(req, "blink-tx", 20)) return actionError("Too many requests, try again in a minute", 429);
   const url = new URL(req.url);
   const side = sideOf(url.searchParams.get("side"));
   const market = url.searchParams.get("market");
@@ -95,8 +98,13 @@ export async function POST(req: Request) {
   }
 
   const c = conn();
-  const p = await findStrike(c, market).catch(() => null);
-  if (!p) return actionError("This market has closed. Open Unsettled for the current ones.");
+  let p: Pick | null;
+  try {
+    p = await findStrike(market);
+  } catch {
+    return actionError("Network unavailable, try again shortly", 503);
+  }
+  if (!p) return actionError("This market isn't open for new cover. Open Unsettled for the current ones.");
 
   const micro = BigInt(Math.round(amount * 1e6));
   const [info, usdcBal, lamports] = await Promise.all([

@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 import { connection as dynamicRequest } from "next/server";
-import { conn, findStrike, fmtDateUtc, isKey, usdK } from "@/lib/blink";
+import { findStrike, fmtDateUtc, isKey, usdK } from "@/lib/blink";
 
 /** Square card for the Blink: the strike, the date and the live odds. */
 export async function GET(req: Request) {
@@ -8,7 +8,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const market = url.searchParams.get("market");
   const side = url.searchParams.get("side") === "no" ? "no" : "yes";
-  const p = isKey(market) ? await findStrike(conn(), market).catch(() => null) : null;
+  const p = isKey(market) ? await findStrike(market).catch(() => null) : null;
   const chance = p ? (side === "yes" ? p.strike.probBelow! : 1 - p.strike.probBelow!) : null;
   const tone = side === "yes" ? "#FF5A4E" : "#C6F432";
   return new ImageResponse(
@@ -34,6 +34,7 @@ export async function GET(req: Request) {
         </div>
       </div>
     ),
-    { width: 600, height: 600 },
+    // Odds change: let clients re-fetch (ImageResponse defaults to a year-long immutable cache).
+    { width: 600, height: 600, headers: { "Cache-Control": "public, max-age=30" } },
   );
 }

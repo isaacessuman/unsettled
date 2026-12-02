@@ -4,7 +4,7 @@ import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useMarket } from "@/lib/store";
-import { friendlyError, sponsorKey, useActions } from "@/lib/actions";
+import { feeLabel, friendlyError, sponsorKey, useActions, useSponsored } from "@/lib/actions";
 import { DIR, fetchHoldings, parseMarketKeys, quote, type MarketKeys, type Outcome } from "@/lib/cover";
 import { IS_LOCAL } from "@/lib/config";
 import { fmtUsd } from "@/lib/math";
@@ -53,7 +53,8 @@ export function CoverView() {
   const { snap } = useMarket();
   const { connection } = useConnection();
   const { publicKey } = useWallet();
-  const { buyCover, sellCover, claimCover, faucet, connected } = useActions();
+  const { buyCover, sellCover, claimCover, faucet, report, connected } = useActions();
+  const sponsored = useSponsored();
   const { usdc } = useMarket();
   const { open } = useWalletModal();
   const now = snap?.now ?? 0;
@@ -94,7 +95,13 @@ export function CoverView() {
   // ---- live quote by simulation
   const amountMicro = BigInt(Math.max(0, Math.round((Number(amountStr) || 0) * 1e6)));
   const [q, setQ] = useState<{ key: string; out: bigint | null; err?: string } | null>(null);
-  const qKey = `${strike?.market}|${side}|${amountMicro}|${publicKey?.toBase58()}`;
+  // Bumped after each buy/sell and every 15 s, so minOut never comes from a stale quote.
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setNonce((n) => n + 1), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  const qKey = `${strike?.market}|${side}|${amountMicro}|${publicKey?.toBase58()}|${nonce}`;
   useEffect(() => {
     if (!m || amountMicro <= 0n) return;
     let stop = false;
@@ -146,6 +153,7 @@ export function CoverView() {
     } catch {
       /* toast shows it */
     } finally {
+      setNonce((n) => n + 1);
       setBusy(false);
     }
   }
@@ -154,13 +162,17 @@ export function CoverView() {
     if (!publicKey) return;
     setBusy(true);
     try {
-      const payer = (await sponsorKey()) ?? publicKey;
-      const out = await quote(connection, publicKey, payer, mk, s === "yes" ? DIR.YesToUsdc : DIR.NoToUsdc, raw);
+      // The fresh quote can fail before anything is sent; report() gives that a toast too.
+      const out = await report("Couldn't get a price to sell", async () => {
+        const payer = (await sponsorKey()) ?? publicKey;
+        return quote(connection, publicKey, payer, mk, s === "yes" ? DIR.YesToUsdc : DIR.NoToUsdc, raw);
+      });
       await sellCover(mk, s, raw, (out * 98n) / 100n, label(p, s));
       await loadHoldings();
     } catch {
       /* toast shows it */
     } finally {
+      setNonce((n) => n + 1);
       setBusy(false);
     }
   }
@@ -339,7 +351,7 @@ export function CoverView() {
               <Row k="Profit if right" v={payout === null ? "—" : fmtUsd(payout - spend)} />
               <Row k="Average price" v={payout ? `${((spend / payout) * 100).toFixed(1)}¢ per $1` : "—"} hint="Includes the pm-AMM fee and price impact. Market price before your trade shown under Chance." />
               <Row k="Market chance" v={price === null ? "—" : `${(price * 100).toFixed(1)}%`} tone="muted" />
-              <Row k="Network fee" v="Covered by Unsettled" tone="muted" />
+              <Row k="Network fee" v={feeLabel(sponsored)} tone="muted" />
             </div>
             {fresh?.err && <p className="text-xs text-alert">{fresh.err}</p>}
             {!connected ? (

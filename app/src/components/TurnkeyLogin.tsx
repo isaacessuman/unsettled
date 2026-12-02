@@ -1,7 +1,12 @@
 "use client";
 import { useEffect, useRef, type ReactNode } from "react";
 import { AuthState, ClientState, TurnkeyProvider, useTurnkey, type TurnkeyProviderConfig } from "@turnkey/react-wallet-kit";
+import { IS_LOCAL, RPC_URL } from "@/lib/config";
 import { SOLANA_ACCOUNT, TURNKEY_AUTH_PROXY_ID, TURNKEY_ORG_ID, setTurnkeyBridge } from "@/lib/turnkey";
+
+/** USDC on Solana mainnet, in the CAIP-19 form Turnkey's ramps use. */
+const SOLANA_MAINNET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp" as const;
+const USDC_SOLANA = `${SOLANA_MAINNET}/token:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` as const;
 
 const wallet = { walletName: "Unsettled", walletAccounts: [SOLANA_ACCOUNT] };
 
@@ -99,12 +104,43 @@ function Bridge() {
         const a = await account();
         return a.address;
       },
-      sign: async (unsignedHex) =>
-        ref.current.signTransaction({
+      sign: async (unsignedHex) => {
+        // Sessions expire; ask the user to sign in again instead of failing the trade.
+        if (ref.current.authState !== AuthState.Authenticated) {
+          await ref.current.handleLogin({ title: "Your session ended. Sign in to continue" });
+          if (!(await until(() => ref.current.authState === AuthState.Authenticated, 600_000))) throw new Error("Sign-in cancelled");
+        }
+        return ref.current.signTransaction({
           unsignedTransaction: unsignedHex,
           transactionType: "TRANSACTION_TYPE_SOLANA",
           walletAccount: await account(),
-        }),
+        });
+      },
+      onRamp: async (usd) => {
+        await ref.current.handleOnRamp({
+          walletAccount: await account(),
+          lockedCaip2: SOLANA_MAINNET,
+          lockedCaip19: USDC_SOLANA,
+          defaultFiatCurrencyAmount: usd ? String(usd) : undefined,
+          sandboxMode: IS_LOCAL,
+          openInNewTab: true,
+        });
+      },
+      offRamp: async (usdc) => {
+        await ref.current.handleOffRamp({
+          walletAccount: await account(),
+          lockedCaip2: SOLANA_MAINNET,
+          lockedCaip19: USDC_SOLANA,
+          defaultCryptoAmount: usdc ? String(usdc) : undefined,
+          sandboxMode: IS_LOCAL,
+          openInNewTab: true,
+          rpcUrl: RPC_URL,
+        });
+      },
+      exportKey: async () => {
+        const a = await account();
+        await ref.current.handleExportWalletAccount({ address: a.address, keyFormat: "SOLANA" as never });
+      },
       logout: async () => {
         if (ref.current.authState === AuthState.Authenticated) await ref.current.logout();
       },

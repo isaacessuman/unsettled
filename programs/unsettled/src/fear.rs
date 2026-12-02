@@ -211,8 +211,35 @@ pub fn ema(prev: f64, sample: f64, dt_secs: i64, half_life_secs: i64) -> f64 {
     prev + alpha * (sample - prev)
 }
 
+/// One manipulation-resistant EMA step in bps: the sample is clamped to the previous
+/// EMA ± `EMA_SAMPLE_BAND_BPS` and the step to `MAX_EMA_STEP_SECS`, so one update moves
+/// the EMA by at most ~5% and a second update in the same second by nothing.
+pub fn smoothed_bps(prev_bps: u32, sample_bps: u32, dt_secs: i64) -> u32 {
+    use crate::constants::{EMA_SAMPLE_BAND_BPS, FEAR_EMA_HALF_LIFE_SECS, MAX_EMA_STEP_SECS};
+    let band = (prev_bps as u64 * EMA_SAMPLE_BAND_BPS as u64 / 10_000) as u32;
+    let sample = sample_bps.clamp(prev_bps.saturating_sub(band).max(100), prev_bps.saturating_add(band));
+    let v = ema(prev_bps as f64, sample as f64, dt_secs.min(MAX_EMA_STEP_SECS), FEAR_EMA_HALF_LIFE_SECS);
+    v.round().clamp(100.0, 100_000.0) as u32
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_extreme_sample_only_nudges_the_ema() {
+        use super::smoothed_bps;
+        // A pool pushed to 1000% vol, after a 30-minute quiet spell: at most ~5% move.
+        let up = smoothed_bps(8_000, 100_000, 1_800);
+        assert!(up > 8_000 && up <= 8_000 * 1055 / 1000, "moved to {up}");
+        let down = smoothed_bps(8_000, 100, 1_800);
+        assert!(down < 8_000 && down >= 8_000 * 945 / 1000, "moved to {down}");
+        // Cranking again in the same second changes nothing.
+        assert_eq!(smoothed_bps(up, 100_000, 0), up);
+        // Honest moves still pass through over time.
+        let mut e = 8_000;
+        for _ in 0..12 { e = smoothed_bps(e, 9_000, 300); }
+        assert!(e > 8_800, "tracks a real move, got {e}");
+    }
+
     use super::*;
 
     fn pool_for(sigma: f64, strike: f64, spot: f64, secs: i64, l0: f64) -> PoolState {

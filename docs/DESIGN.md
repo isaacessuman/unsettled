@@ -248,8 +248,8 @@ self-trade prevention), `cancel_order` (0 = all), `liquidate`, `crank_funding`.
 Risk:
 - Margin and liquidation priced at the FEAR30 **EMA**, never the raw reading.
 - IM 33.34% (3x), MM 20%, per-trader cap, open-order loss counted in IM.
-- Orders within ±50% of the index; funding mark = book mid / last trade clamped to
-  index ±20%; funding closes the gap over a day; accrual capped at 1 h per step.
+- Orders within ±50% of the index; funding mark = book mid (both sides present, else the index) clamped to
+  index ±5%; funding closes the gap over a day; accrual capped at 1 h per step.
 - **Open interest capped by ladder depth**: long notional ≤ `oi_depth_bps` × the value
   of the pools behind FEAR30 (`FearIndex.depth_micro`). Deeper ladders → bigger perp.
 - **Oracle-free exit**: if FEAR30 is not updated for 30 min the perp goes reduce-only:
@@ -429,3 +429,34 @@ rebuilt from index logs, up to 2,000 signatures), `/api/ladders` (probability be
 pool size per strike), `/api/perp` (aggregated book, mark, funding, OI and cap, fees, margin,
 insurance). `/developers` documents them; footer and FEAR30 page link to it. Burst test: 429 after
 60 requests in a minute. Paid keys (higher limits, SLA) only if real traffic shows up after launch.
+
+## Build log: forensic review and hardening (Dec 1)
+
+Three independent reviews (program, server routes, client). Fixed:
+
+- **Program.** EMA input clamped to ±25% of the previous average and step capped at 5 min
+  (`fear::smoothed_bps`); ladders under 1 day to expiry ignored; `depth_micro` grows at most 10% per
+  update. Funding mark = mid only with both sides, band 20% → 5%. Orders under 100 contracts don't
+  rest (`MIN_RESTING_QTY`). `close_trader` frees a flat, empty seat (anyone may close one holding
+  ≤ $10, refunded to its owner). Flat accounts with a negative balance are written off against
+  insurance then `bad_debt`. Liquidation fee capped at the account's remaining collateral.
+  Resolve window 120 s → 10 s after expiry.
+- **Sponsor.** Only instructions the trader signs; no permissionless cranks, no priority fees; a
+  new seat needs a deposit in the same transaction; USDC sends from the trader's own account
+  allowed (with recipient account creation); per-trader, per-IP and global hourly caps, charged only
+  after a passing simulation of the exact signed bytes; returns the signed transaction so the client
+  can rebroadcast.
+- **Routes.** Blinks use the shared 5 s snapshot and a per-IP limit; Blink icon no longer cached for a
+  year; traction is rate limited with a failure back-off.
+- **Client.** Deposits include fill-vs-EMA loss; max size by binary search over the program's checks;
+  rebroadcast until confirmed; no double send when the sponsor's outcome is unknown; error toasts
+  everywhere; funding counted in free collateral; book walk mirrors `MAX_FILLS`.
+- **Keeper.** Calls pm-AMM `accrue` on each pool (≈500k CU each, two per transaction) before
+  `update_index`, so the index prices current pool state.
+- **Email funding.** Funds panel: address + QR, send USDC, Turnkey on/off-ramp (behind
+  `NEXT_PUBLIC_TURNKEY_RAMPS`), key export. See `docs/FUNDING.md`.
+
+Still open: partial liquidation; reducing trades still need IM; `set_risk_params` has no timelock;
+`initialize_config` must be called right after deploy (deploy script verifies the admin).
+
+Tests: 23 unit + 10 ladder (2 ignored) + 6 perp. Fork journey from a fresh zero-SOL wallet: 19/19.

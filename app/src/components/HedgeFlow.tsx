@@ -5,7 +5,7 @@ import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
 import { IS_LOCAL, LOT_MICRO_PER_BP } from "@/lib/config";
-import { concentration, fmtUsd, freeCollateral, hedgePlan, liquidationBps, notional, oiRoom } from "@/lib/math";
+import { concentration, fmtUsd, freeCollateral, hedgePlan, liquidationBps, notional, oiRoom, walkBook } from "@/lib/math";
 import { Button, Card, Field, Num, Row, Segmented, Skeleton, Usd } from "./ui";
 import { ScenarioChart } from "./ScenarioChart";
 import { PositionCard } from "./PositionCard";
@@ -44,30 +44,31 @@ export function HedgeFlow() {
     const base = hedgePlan(lpUsd, rangePct, idx.emaBps, perp.imBps);
     const target = Math.round((base.contracts * strength) / 100);
     const existing = slot >= 0 ? perp.traders[slot] : null;
-    // An existing long already counts toward the hedge; only buy the gap.
-    const held = Math.max(0, existing?.position ?? 0);
-    let contracts = Math.max(0, target - held);
-    const room = oiRoom(perp, idx);
-    const posRoom = perp.maxPosition - Math.max(0, existing?.position ?? 0);
+    // The hedge is a net long of `target`: an existing long counts toward it, an existing short must be bought back first.
+    const pos = existing?.position ?? 0;
+    const held = Math.max(0, pos);
+    let contracts = Math.max(0, target - pos);
+    // A buy grows open interest by at most the taker's long growth (buying back a short adds none).
+    const room = oiRoom(perp, idx) + Math.max(0, -pos);
+    const posRoom = Math.max(0, perp.maxPosition - pos - (existing?.openBids ?? 0));
     const capped = contracts > Math.min(room, posRoom);
     contracts = Math.max(0, Math.min(contracts, room, posRoom));
     const plan = { ...base, contracts: target, notionalUsd: notional(contracts, idx.emaBps) / 1e6, marginUsd: (notional(contracts, idx.emaBps) * perp.imBps) / 1e4 / 1e6 };
 
-    // Walk the book for an entry estimate.
-    let left = contracts, cost = 0, avail = 0;
-    for (const o of perp.asks) {
-      const q = Math.min(left, o.qty);
-      cost += q * o.priceBps;
-      avail += o.qty;
-      left -= q;
-      if (left <= 0) break;
+    // Walk the book for an entry estimate, as the program matches it (own asks skipped, at most MAX_FILLS makers).
+    const limit = sweepLimit("buy", contracts, perp, idx.emaBps, 0.02, slot);
+    const w = limit !== null && contracts > 0 ? walkBook(perp, "buy", contracts, slot, limit) : { fills: [], filled: 0, avgBps: null };
+    const fillable = w.filled;
+    const avgBps = w.avgBps ?? idx.emaBps;
+    let feeMicro = 0;
+    let fillLossMicro = 0;
+    for (const f of w.fills) {
+      feeMicro += Math.ceil((notional(f.qty, f.priceBps) * perp.takerFeeBps) / 1e4);
+      // Buying above the index EMA costs equity at once (perp.rs checks equity ≥ IM right after the fill).
+      fillLossMicro += notional(f.qty, f.priceBps - idx.emaBps);
     }
-    const fillable = Math.min(contracts, avail);
-    const avgBps = fillable ? cost / fillable : idx.emaBps;
-    const limit = sweepLimit("buy", contracts, perp, idx.emaBps, 0.02);
-    const feeMicro = Math.ceil((notional(fillable, avgBps) * perp.takerFeeBps) / 1e4);
     const gapMarginUsd = (notional(contracts, idx.emaBps) * perp.imBps) / 1e4 / 1e6;
-    const depositMicro = Math.ceil((gapMarginUsd * bufferX * 1e6) / 1e4) * 1e4 + feeMicro;
+    const depositMicro = Math.ceil((gapMarginUsd * bufferX * 1e6) / 1e4) * 1e4 + feeMicro + Math.max(0, fillLossMicro);
     const free = existing ? freeCollateral(perp, existing, slot, idx.emaBps) : 0;
     const needDeposit = Math.max(0, depositMicro - Math.max(0, free));
     // Liquidation level after this trade.
@@ -95,6 +96,7 @@ export function HedgeFlow() {
     try {
       await placeOrder("buy", calc.limit, calc.buy, true, calc.needDeposit, calc.held ? "Topping up your hedge" : "Opening your LP hedge");
     } catch {
+      // placeOrder shows its own error toast.
     } finally {
       setBusy(false);
     }

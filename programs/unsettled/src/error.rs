@@ -80,4 +80,6 @@ pub enum ErrorCode {
     NoLiquidity,
     #[msg("The vault holds less than it owes; fees stay put until it is whole")]
     VaultShort,
+    #[msg("This seat has a position, orders or more than $10; only its owner can close it")]
+    SeatInUse,
 }

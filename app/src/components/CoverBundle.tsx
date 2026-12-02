@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useMarket } from "@/lib/store";
-import { friendlyError, sponsorKey, useActions } from "@/lib/actions";
+import { feeLabel, friendlyError, sponsorKey, useActions, useSponsored } from "@/lib/actions";
 import { DIR, quote, type MarketKeys, type Outcome } from "@/lib/cover";
 import { IS_LOCAL } from "@/lib/config";
 import { fmtUsd } from "@/lib/math";
@@ -51,6 +51,7 @@ export function CoverBundle({ kind, ladder, keys, now, spotMicro, onBought }: { 
   const { publicKey } = useWallet();
   const { usdc } = useMarket();
   const { buyBundle, faucet, connected } = useActions();
+  const sponsored = useSponsored();
   const { open } = useWalletModal();
 
   const strikes = useMemo(
@@ -249,7 +250,7 @@ export function CoverBundle({ kind, ladder, keys, now, spotMicro, onBought }: { 
               v={chance === null ? "—" : `${(chance * 100).toFixed(1)}%`}
               tone="muted"
             />
-            <Row k="Network fee" v="Covered by Unsettled" tone="muted" />
+            <Row k="Network fee" v={feeLabel(sponsored)} tone="muted" />
           </div>
           {fresh?.err && <p className="text-xs text-alert">{fresh.err}</p>}
           {!connected ? (

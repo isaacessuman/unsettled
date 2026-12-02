@@ -80,6 +80,85 @@ export type Unsettled = {
       ]
     },
     {
+      "name": "closeTrader",
+      "docs": [
+        "Free a flat trader slot (owner any time; anyone if it holds ≤ $10). Balance goes to the owner."
+      ],
+      "discriminator": [
+        26,
+        12,
+        56,
+        104,
+        212,
+        12,
+        186,
+        205
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "perp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "ownerCollateral",
+          "docs": [
+            "The slot owner's token account for the collateral mint (checked in the handler)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "slot",
+          "type": "u16"
+        }
+      ]
+    },
+    {
       "name": "crankFunding",
       "discriminator": [
         83,
@@ -1647,6 +1726,11 @@ export type Unsettled = {
       "code": 6038,
       "name": "vaultShort",
       "msg": "The vault holds less than it owes; fees stay put until it is whole"
+    },
+    {
+      "code": 6039,
+      "name": "seatInUse",
+      "msg": "This seat has a position, orders or more than $10; only its owner can close it"
     }
   ],
   "types": [

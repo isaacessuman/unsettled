@@ -59,6 +59,11 @@ pub mod unsettled {
         instructions::perp_ix::handle_register_trader(ctx)
     }
 
+    /// Free a flat trader slot (owner any time; anyone if it holds ≤ $10). Balance goes to the owner.
+    pub fn close_trader(ctx: Context<CloseTrader>, slot: u16) -> Result<()> {
+        instructions::perp_ix::handle_close_trader(ctx, slot)
+    }
+
     pub fn deposit(ctx: Context<MoveCollateral>, slot: u16, amount: u64) -> Result<()> {
         instructions::perp_ix::handle_deposit(ctx, slot, amount)
     }

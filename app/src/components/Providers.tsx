@@ -8,6 +8,7 @@ import { TURNKEY_ENABLED, TurnkeyAdapter, TurnkeyWalletName, turnkeyHasSession, 
 import { MarketProvider } from "@/lib/store";
 import { ToastProvider } from "@/lib/toast";
 import { WalletModalProvider } from "./WalletModal";
+import { FundsProvider } from "./FundsModal";
 import { TurnkeyLogin } from "./TurnkeyLogin";
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -31,7 +32,9 @@ export function Providers({ children }: { children: ReactNode }) {
       <WalletProvider wallets={wallets} autoConnect={autoConnect}>
         <ToastProvider>
           <MarketProvider>
-            <WalletModalProvider>{children}</WalletModalProvider>
+            <WalletModalProvider>
+              <FundsProvider>{children}</FundsProvider>
+            </WalletModalProvider>
           </MarketProvider>
         </ToastProvider>
       </WalletProvider>

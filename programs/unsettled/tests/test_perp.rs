@@ -402,3 +402,60 @@ fn admin_withdraws_perp_protocol_fees_and_nothing_more() {
     }
     assert_solvent(&env);
 }
+
+fn close_seat(env: &mut Env, caller: usize, slot: usize, dest: Pubkey) -> Result<(), String> {
+    let k = env.traders[caller].0.insecure_clone();
+    let ix = Instruction::new_with_bytes(
+        unsettled::id(),
+        &unsettled::instruction::CloseTrader { slot: slot as u16 }.data(),
+        unsettled::accounts::CloseTrader {
+            caller: k.pubkey(),
+            perp: pda(&[PERP_SEED]),
+            vault: pda(&[PERP_VAULT_SEED]),
+            owner_collateral: dest,
+            token_program: TOKEN_PROGRAM,
+        }
+        .to_account_metas(None),
+    );
+    send(&mut env.svm, ix, &k)
+}
+
+#[test]
+fn seats_can_be_freed_and_small_orders_dont_rest() {
+    let mut env = setup(3);
+    deposit(&mut env, 0, 50);
+    deposit(&mut env, 1, 5);
+
+    // Below MIN_RESTING_QTY an unfilled order is dropped like an IOC; at it, it rests.
+    order(&mut env, 0, OrderSide::Bid, 7_000, MIN_RESTING_QTY - 1, false).unwrap();
+    assert_eq!(perp(&env).traders[0].open_bids, 0);
+    order(&mut env, 0, OrderSide::Bid, 7_000, MIN_RESTING_QTY, false).unwrap();
+    assert_eq!(perp(&env).traders[0].open_bids, MIN_RESTING_QTY);
+
+    // A stranger can close an idle seat holding ≤ $10; the money goes to its owner, not the caller.
+    let wrong = env.traders[2].1;
+    expect_err(close_seat(&mut env, 2, 1, wrong), "AccountMismatch");
+    let dest = env.traders[1].1;
+    close_seat(&mut env, 2, 1, dest).unwrap();
+    assert_eq!(token_balance(&env.svm, dest), 1_000 * USD);
+    assert_eq!(perp(&env).traders[1].owner, Pubkey::default());
+
+    // A seat with orders, or more than $10, is only the owner's to close.
+    let dest0 = env.traders[0].1;
+    expect_err(close_seat(&mut env, 2, 0, dest0), "SeatInUse");
+    expect_err(close_seat(&mut env, 0, 0, dest0), "SeatInUse");
+    let k = env.traders[0].0.insecure_clone();
+    let ix = Instruction::new_with_bytes(
+        unsettled::id(),
+        &unsettled::instruction::CancelOrder { slot: 0, order_id: 0 }.data(),
+        trade_accounts(&env, k.pubkey()),
+    );
+    send(&mut env.svm, ix, &k).unwrap();
+    expect_err(close_seat(&mut env, 2, 0, dest0), "SeatInUse");
+    close_seat(&mut env, 0, 0, dest0).unwrap();
+    assert_eq!(token_balance(&env.svm, dest0), 1_000 * USD);
+
+    let p = perp(&env);
+    assert_eq!(p.trader_count, 1);
+    assert_solvent(&env);
+}

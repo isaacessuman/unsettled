@@ -33,6 +33,12 @@ export type TurnkeyBridge = {
   /** Hex-encoded unsigned transaction in, hex-encoded signed transaction out. */
   sign: (unsignedHex: string) => Promise<string>;
   logout: () => Promise<void>;
+  /** Card / bank purchase of USDC on Solana straight into this wallet (Coinbase or MoonPay via Turnkey). */
+  onRamp: (usd?: number) => Promise<void>;
+  /** Sell USDC from this wallet for cash. */
+  offRamp: (usdc?: number) => Promise<void>;
+  /** Shows the wallet's private key in Turnkey's secure export screen, so the user can take it anywhere. */
+  exportKey: () => Promise<void>;
 };
 
 let bridge: TurnkeyBridge | null = null;
@@ -104,6 +110,15 @@ export class TurnkeyAdapter extends BaseSignerWalletAdapter {
     return legacy as T;
   }
 }
+
+/** Fiat ramps are live only once the Turnkey org has Coinbase/MoonPay enabled (see docs/FUNDING.md). */
+export const RAMPS_ENABLED = TURNKEY_ENABLED && process.env.NEXT_PUBLIC_TURNKEY_RAMPS === "1";
+/** Email-wallet extras, for the Funds panel. Each opens a Turnkey modal. */
+export const turnkeyFunds = {
+  onRamp: async (usd?: number) => (await getBridge()).onRamp(usd),
+  offRamp: async (usdc?: number) => (await getBridge()).offRamp(usdc),
+  exportKey: async () => (await getBridge()).exportKey(),
+};
 
 /** For wallet autoConnect: reconnect silently only if a Turnkey session is still alive. */
 export async function turnkeyHasSession() {

@@ -6,19 +6,22 @@ import { fetchSnapshot, type Snapshot } from "./chain";
 import { RPC_URL } from "./config";
 
 export const API_CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,OPTIONS" };
-const LIMIT_PER_MIN = Number(process.env.PUBLIC_API_PER_MIN ?? 60);
+const envLimit = Number(process.env.PUBLIC_API_PER_MIN);
+const LIMIT_PER_MIN = Number.isFinite(envLimit) && envLimit > 0 ? envLimit : 60;
 export const apiConn = () => new Connection(process.env.FEED_RPC_URL ?? RPC_URL, "confirmed");
 
 // Best-effort, per server instance. Fine for a public read-only API.
 const hits = new Map<string, number[]>();
-function allowed(req: Request) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+export const clientIp = (req: Request) => req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+/** True if this IP is under `limit` requests a minute in `bucket` (and counts this one). */
+export function allowed(req: Request, bucket = "api", limit = LIMIT_PER_MIN) {
+  const key = `${bucket}:${clientIp(req)}`;
   const now = Date.now();
-  const recent = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
-  if (recent.length >= LIMIT_PER_MIN) return false;
+  const recent = (hits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= limit) return false;
   recent.push(now);
-  hits.set(ip, recent);
-  if (hits.size > 10_000) hits.clear();
+  hits.set(key, recent);
+  if (hits.size > 20_000) for (const k of [...hits.keys()].slice(0, 5_000)) hits.delete(k);
   return true;
 }
 

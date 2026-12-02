@@ -63,6 +63,11 @@ Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
 - **Oracle-free exit**: if FEAR30 goes stale for 30 min the perp turns reduce-only, and
   positions can still be closed with no oracle.
 - Liquidation deficits are paid by insurance, then recorded as `bad_debt`, never hidden.
+- FEAR30 resists manipulation: each new reading can move the average at most 25% of the gap per
+  5 minutes, ladders inside a day of expiry are ignored, and reported depth can grow at most 10% per update.
+- Funding uses the book mid only when both sides exist (else the index), clamped to index ±5%.
+  Orders under 100 contracts don't rest, so the book can't be filled with dust.
+- Idle seats can be freed (`close_trader`); settlement prices must come from the first 10 s after expiry.
 - A randomized invariant test (20 seeds × 1,500 ops) checks after every step that positions
   net to zero and the vault covers every claim. `/proof` runs the same solvency check live.
 - Inherited risks, stated plainly: pm-AMM is unaudited and has a single-key upgrade authority.
@@ -113,14 +118,15 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 
 | | Status |
 |---|---|
-| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (35 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
+| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (39 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
 | Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
 | Crash cover: buy, sell and claim on our pm-AMM ladder markets, plus Big move and Range bundles | Real |
 | Crash cover as Blinks (`/actions.json`, `/api/actions/cover`) | Real; tested end to end on the fork. Unfurling on X needs the live domain registered with Dialect |
 | FEAR30 public feed (`unsettled::feed`, `/api/fear30`, [docs/FEED.md](docs/FEED.md)) | Real, tested |
 | Public API (`/api/fear30/history`, `/api/ladders`, `/api/perp`, `/developers`) | Real |
 | Gasless trading (`/api/sponsor` pays fees for Unsettled transactions and trades on our pm-AMM markets) | Real |
-| Email and passkey login (Turnkey embedded wallets) | Real |
+| Email and passkey login (Turnkey embedded wallets), with add funds (address + QR), send USDC, key export | Real |
+| Card and bank on/off-ramp for email users ([docs/FUNDING.md](docs/FUNDING.md)) | Built; needs Coinbase/MoonPay enabled in Turnkey |
 | Protocol revenue: half of perp taker fees + pm-AMM creator fees, withdrawable by the admin (`withdraw_protocol_fees`, `sweep_fees`) and never from trader collateral or insurance | Real |
 | Mainnet deployment | Pending |
 
@@ -148,7 +154,9 @@ press **Resolve with Pyth** on `/fear30` on camera. Other scripts: `pnpm e2e:sur
 
 **Gasless trading:** put `FEE_PAYER_SECRET=[...]` (a JSON keypair with a little SOL, server-only)
 in `app/.env.local`. The `/api/sponsor` route then pays the network fee for Unsettled
-transactions and for Crash cover trades on our own pm-AMM markets (token-account rent is capped
+transactions the trader signs, Crash cover trades on our own pm-AMM markets and USDC sends out of
+the trader's wallet. Permissionless cranks and priority fees are never paid; a new seat needs a deposit
+in the same transaction; limits per trader, per IP and overall (`SPONSOR_MAX_*`) (token-account rent is capped
 via `SPONSOR_MAX_ACCOUNTS_PER_TRADER` / `SPONSOR_MAX_ACCOUNTS_PER_HOUR`). Leave it unset to have wallets pay their own fees.
 
 **Email / passkey login:** set `NEXT_PUBLIC_TURNKEY_ORG_ID` and `NEXT_PUBLIC_TURNKEY_AUTH_PROXY_CONFIG_ID`

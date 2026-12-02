@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { Wordmark } from "./Logo";
 import { useWalletModal } from "./WalletModal";
+import { useFunds } from "./FundsModal";
 import { useMarket } from "@/lib/store";
 import { useActions } from "@/lib/actions";
 import { IS_LOCAL } from "@/lib/config";
@@ -63,6 +64,7 @@ function WalletButton() {
   const { open } = useWalletModal();
   const { usdc } = useMarket();
   const { faucet } = useActions();
+  const funds = useFunds();
   const [menu, setMenu] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -97,6 +99,15 @@ function WalletButton() {
               Get test USDC + SOL
             </button>
           )}
+          <button onClick={() => { funds.open("add"); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-raise">
+            Add funds
+          </button>
+          <button onClick={() => { funds.open("send"); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-raise">
+            Send USDC
+          </button>
+          <button onClick={() => { funds.open("out"); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-raise">
+            {wallet?.adapter.name === "Email or passkey" ? "Cash out & export key" : "Cash out"}
+          </button>
           <button
             onClick={() => { navigator.clipboard?.writeText(publicKey.toBase58()); setMenu(false); }}
             className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-raise"

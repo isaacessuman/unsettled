@@ -5,6 +5,7 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
 import { IS_LOCAL } from "@/lib/config";
 import { TurnkeyWalletName, turnkeyIntent } from "@/lib/turnkey";
+import { useSponsored } from "@/lib/actions";
 
 const Ctx = createContext<{ open: () => void } | null>(null);
 export const useWalletModal = () => {
@@ -23,6 +24,7 @@ export function WalletModalProvider({ children }: { children: ReactNode }) {
   const [isOpen, setOpen] = useState(false);
   const { wallets, select, connected, wallet: selected, connect } = useWallet();
   const [pending, setPending] = useState<string | null>(null);
+  const sponsored = useSponsored();
 
   // Close once a wallet connects (adjust state during render).
   if (connected && (isOpen || pending)) {
@@ -95,7 +97,9 @@ export function WalletModalProvider({ children }: { children: ReactNode }) {
                       <img src={w.adapter.icon} alt="" className="size-7 rounded-md" />
                       <span className="flex-1">
                         <span className="block font-medium">{w.adapter.name}</span>
-                        {w.adapter.name === TurnkeyWalletName && <span className="block text-xs text-muted">No extension, no seed phrase. Fees covered.</span>}
+                        {w.adapter.name === TurnkeyWalletName && (
+                          <span className="block text-xs text-muted">No extension, no seed phrase.{sponsored ? " Fees covered." : ""}</span>
+                        )}
                       </span>
                       {w.adapter.name === TurnkeyWalletName ? (
                         <span className="rounded-full bg-signal/15 px-2 py-0.5 text-[11px] font-medium text-signal">Easiest</span>

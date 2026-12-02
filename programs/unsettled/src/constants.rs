@@ -20,7 +20,9 @@ pub const MAX_STRIKES: usize = 8;
 pub const MIN_MARKET_SECS: i64 = 300;
 
 /// A settlement price must be published within this many seconds after expiry.
-pub const RESOLVE_WINDOW_SECS: i64 = 120;
+/// Short on purpose: Pyth publishes every ~400 ms, so a resolver can only choose
+/// among a few seconds of prices, not minutes of them.
+pub const RESOLVE_WINDOW_SECS: i64 = 10;
 /// If nobody resolved inside the window, after this long any price published
 /// after expiry (and before `now`) is accepted, so a ladder can never get stuck.
 pub const FALLBACK_AFTER_SECS: i64 = 3_600;
@@ -38,12 +40,21 @@ pub const MIN_LADDER_STRIKE_RATIO: f64 = 0.50;
 pub const MAX_LADDER_STRIKE_RATIO: f64 = 0.98;
 /// Pools worth less than $5 are ignored: too cheap to push around.
 pub const MIN_POOL_VALUE_MICRO: u64 = 5 * 1_000_000;
-/// Ladders with under an hour left are ignored (σ = v/√τ blows up near expiry).
-pub const MIN_SECS_TO_EXPIRY: i64 = 3_600;
+/// Ladders with under a day left are ignored: σ = v/√τ blows up near expiry, so a
+/// near-dated pool is cheap leverage on the index.
+pub const MIN_SECS_TO_EXPIRY: i64 = 86_400;
 /// Spot used by the index must be at most this old.
 pub const MAX_SPOT_AGE_SECS: i64 = 60;
 /// Half-life of the smoothed FEAR30 that funding and liquidations will use.
 pub const FEAR_EMA_HALF_LIFE_SECS: i64 = 900;
+/// Longest gap credited to one EMA step, so one sample after a quiet spell can't dominate.
+pub const MAX_EMA_STEP_SECS: i64 = 300;
+/// Each sample is clamped to the previous EMA ± 25% before smoothing. With the step cap,
+/// one update can move the EMA by at most ~5%, and a second update in the same slot by 0.
+pub const EMA_SAMPLE_BAND_BPS: u32 = 2_500;
+/// Ladder depth (which caps open interest) may grow at most 10% per index update, so
+/// liquidity added and removed around a crank can't inflate the cap.
+pub const MAX_DEPTH_GROWTH_BPS: u64 = 1_000;
 /// At most two ladders bracket the 30-day point.
 pub const MAX_INDEX_LADDERS: usize = 2;
 
@@ -70,8 +81,14 @@ pub const FUNDING_PERIOD_SECS: i128 = 86_400;
 pub const MAX_FUNDING_STEP_SECS: i64 = 3_600;
 /// A triggered TP/SL closes with an IOC that accepts up to this much from the index.
 pub const TRIGGER_SLIPPAGE_BPS: i128 = 500;
-/// Mark used for funding is clamped to the index EMA ± 20%.
-pub const MARK_BAND_BPS: i128 = 2_000;
+/// Mark used for funding is clamped to the index EMA ± 5% (at most 5% of notional a day).
+pub const MARK_BAND_BPS: i128 = 500;
+/// Smallest order that may rest on the book (≈ $80 notional at FEAR30 80): filling all
+/// 32 slots of a side then ties up real margin instead of pennies.
+pub const MIN_RESTING_QTY: u64 = 100;
+/// A flat trader slot with no orders and at most this much collateral can be closed by
+/// anyone (the balance goes back to its owner), so idle seats can't be squatted.
+pub const SEAT_DUST_MICRO: i64 = 10 * 1_000_000;
 /// Orders must be within ± 50% of the index EMA (fat-finger guard).
 pub const ORDER_BAND_BPS: i128 = 5_000;
 /// The index is stale (perp goes reduce-only) when not updated for this long.

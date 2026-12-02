@@ -13,7 +13,7 @@ type Tab = "positions" | "orders" | "fills" | "balances";
 /** Bottom panel: positions, open orders, your fills and balances. */
 export function AccountPanel() {
   const { snap, slot, fills, usdc, sol } = useMarket();
-  const { closePosition, cancel, placeOrder, setTriggers, connected } = useActions();
+  const { closePosition, cancel, setTriggers, connected } = useActions();
   const [editTpsl, setEditTpsl] = useState(false);
   const { open } = useWalletModal();
   const [tab, setTab] = useState<Tab>("positions");
@@ -34,6 +34,7 @@ export function AccountPanel() {
     try {
       await f();
     } catch {
+      // Every action in useActions shows its own error toast.
     } finally {
       setBusy(null);
     }
@@ -47,21 +48,7 @@ export function AccountPanel() {
   ];
 
   /** Reduce the position by `qty` with an IOC that sweeps the book (3% slippage cap). */
-  const closeHalf = async (qty: number) => {
-    if (!perp || !t || !t.position) return;
-    const out = t.position > 0 ? "sell" : "buy";
-    const book = out === "sell" ? perp.bids : perp.asks;
-    if (!book.length) throw new Error("The book is empty on that side right now");
-    let left = qty;
-    let px = book[0].priceBps;
-    for (const o of book) {
-      px = o.priceBps;
-      left -= o.qty;
-      if (left <= 0) break;
-    }
-    const lim = out === "sell" ? Math.floor(px * 0.97) : Math.ceil(px * 1.03);
-    return placeOrder(out, lim, qty, true, 0, `Close ${qty.toLocaleString()}`);
-  };
+  const closeHalf = (qty: number) => closePosition(qty);
 
   let body: React.ReactNode;
   if (!connected) {
@@ -131,7 +118,7 @@ export function AccountPanel() {
             <Td>
               <span className="flex justify-end gap-1.5">
                 <SmallBtn disabled={!!busy} onClick={() => run("half", () => closeHalf(half))}>Close 50%</SmallBtn>
-                <SmallBtn disabled={!!busy} onClick={() => run("close", closePosition)} strong>
+                <SmallBtn disabled={!!busy} onClick={() => run("close", () => closePosition())} strong>
                   {busy === "close" ? "Closing…" : "Market close"}
                 </SmallBtn>
               </span>
@@ -210,7 +197,7 @@ export function AccountPanel() {
       <Empty>No trades yet. Market orders you send show up here; fills of your resting orders show in your position.</Empty>
     );
   } else {
-    const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix)) : 0;
+    const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix, snap!.now + 60)) : 0;
     const im = t ? initialMargin(perp, t, slot, ix) : 0;
     body = (
       <Table head={["Asset", "Wallet", "In account", "Margin in use", "Free to withdraw"]}>

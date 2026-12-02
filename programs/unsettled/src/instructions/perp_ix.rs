@@ -174,6 +174,54 @@ pub fn handle_register_trader(ctx: Context<RegisterTrader>) -> Result<u16> {
     Ok(slot as u16)
 }
 
+// ---------------------------------------------------------- close_trader ----
+
+/// Frees a trader slot. The owner can always close their own flat slot; anyone
+/// can close a flat slot holding at most `SEAT_DUST_MICRO`, so the 48 seats can't
+/// be squatted by empty registrations. Any balance goes back to the owner.
+#[derive(Accounts)]
+pub struct CloseTrader<'info> {
+    pub caller: Signer<'info>,
+    #[account(mut, seeds = [PERP_SEED], bump)]
+    pub perp: AccountLoader<'info, Perp>,
+    #[account(mut, seeds = [PERP_VAULT_SEED], bump)]
+    pub vault: Account<'info, TokenAccount>,
+    /// The slot owner's token account for the collateral mint (checked in the handler).
+    #[account(mut, token::mint = vault.mint)]
+    pub owner_collateral: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+}
+
+pub fn handle_close_trader(ctx: Context<CloseTrader>, slot: u16) -> Result<()> {
+    let (refund, bump) = {
+        let mut p = ctx.accounts.perp.load_mut()?;
+        let t = *p.trader(slot)?;
+        require_keys_eq!(ctx.accounts.owner_collateral.owner, t.owner, ErrorCode::AccountMismatch);
+        require!(t.position == 0 && t.open_bids == 0 && t.open_asks == 0 && t.quote == 0, ErrorCode::SeatInUse);
+        require!(t.collateral >= 0, ErrorCode::SeatInUse);
+        if ctx.accounts.caller.key() != t.owner {
+            require!(t.collateral <= SEAT_DUST_MICRO, ErrorCode::SeatInUse);
+        }
+        p.traders[slot as usize] = Trader { owner: Pubkey::default(), collateral: 0, position: 0, quote: 0, funding_snapshot: 0, open_bids: 0, open_asks: 0, tp_bps: 0, sl_bps: 0 };
+        p.trader_count -= 1;
+        (t.collateral as u64, p.bump)
+    };
+    msg!("closed trader slot {}, refunded {}", slot, refund);
+    if refund > 0 {
+        let a = &ctx.accounts;
+        let seeds: &[&[u8]] = &[PERP_SEED, &[bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                a.token_program.key(),
+                Transfer { from: a.vault.to_account_info(), to: a.owner_collateral.to_account_info(), authority: a.perp.to_account_info() },
+                &[seeds],
+            ),
+            refund,
+        )?;
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------ deposit/withdraw ----
 
 #[derive(Accounts)]

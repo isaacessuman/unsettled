@@ -4,7 +4,8 @@ import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions, type Side } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
 import { BPS, IS_LOCAL, LOT_MICRO_PER_BP, ORDER_BAND_BPS } from "@/lib/config";
-import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiRoom } from "@/lib/math";
+import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiAfterFills, oiCap, walkBook } from "@/lib/math";
+import type { PerpState, TraderState } from "@/lib/chain";
 import { Button, Num, Usd } from "./ui";
 import { Tooltip } from "./Tooltip";
 
@@ -43,24 +44,45 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   const me = perp && slot >= 0 ? perp.traders[slot] : null;
   const pos = me?.position ?? 0;
   const reducing = pos !== 0 && (side === "buy" ? pos < 0 : pos > 0);
+  const stale = !!snap?.stale;
+  const typedLimit = Math.round(Number(pxStr) * 100) || null;
 
   // Size in contracts from whichever unit the user types in.
   const refForUnit = type === "limit" && +pxStr > 0 ? Math.round(+pxStr * 100) : ix;
   const rawSize = Number(sizeStr) || 0;
   let qty = Math.max(0, Math.floor(unit === "contracts" ? rawSize : refForUnit > 0 ? (rawSize * 1e6) / (refForUnit * LOT_MICRO_PER_BP) : 0));
   if (reduceOnly) qty = reducing ? Math.min(qty, Math.abs(pos)) : 0;
+  // Stale index: the program only accepts an IOC no larger than the position it reduces.
+  else if (stale && reducing) qty = Math.min(qty, Math.abs(pos));
 
-  /** Most contracts this side can take: closing the position plus what account and wallet USDC can margin. */
+  /**
+   * Most contracts this side can take: closing the position plus what account and
+   * wallet USDC can margin once the expected fill loss and fees are paid, within the
+   * position cap, the open-interest cap (either side) and, for market orders, what
+   * the book can fill within MAX_FILLS maker orders.
+   */
   const maxQty = useMemo(() => {
-    if (!perp || !ix) return 0;
-    if (reduceOnly) return reducing ? Math.abs(pos) : 0;
-    const free = (me ? Math.max(0, freeCollateral(perp, me, slot, ix)) : 0) + (usdc ?? 0) * 0.97;
-    const perContract = (notional(1, ix) * perp.imBps) / BPS + (notional(1, ix) * perp.takerFeeBps) / BPS;
-    const opening = Math.floor(free / perContract);
-    const room = side === "buy" ? oiRoom(perp, { depthMicro: idx!.depthMicro, emaBps: ix }) + (reducing ? 0 : 0) : Infinity;
-    const cap = Math.max(0, perp.maxPosition - (reducing ? 0 : Math.abs(pos)));
-    return (reducing ? Math.abs(pos) : 0) + Math.max(0, Math.min(opening, cap, room));
-  }, [perp, ix, me, slot, usdc, side, reducing, pos, reduceOnly, idx]);
+    if (!perp || !idx || !ix) return 0;
+    if (reduceOnly || stale) return reducing ? Math.abs(pos) : 0;
+    const lim = type === "market" ? null : (typedLimit ?? ix);
+    const cap = oiCap(perp, idx.depthMicro, ix);
+    const feasible = (n: number) => {
+      const e = evaluate(perp, me, slot, ix, side, type, n, lim);
+      if (e.limit === null) return false;
+      if (type === "market" && e.filled < n) return false;
+      if (e.worstAfter > perp.maxPosition) return false;
+      if (e.oiAfter > perp.openInterest && e.oiAfter > cap) return false;
+      return depositFor(perp, me, slot, ix, e, true) <= (usdc ?? 0);
+    };
+    let lo = reducing ? Math.abs(pos) : 0;
+    let hi = lo + perp.maxPosition + Math.abs(pos);
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (feasible(mid)) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }, [perp, idx, ix, me, slot, usdc, side, type, typedLimit, reducing, pos, reduceOnly, stale]);
 
   const pct = maxQty > 0 ? Math.min(100, Math.round((qty / maxQty) * 100)) : 0;
   const setFromPct = (p: number) => {
@@ -73,44 +95,29 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
 
   const q = useMemo(() => {
     if (!perp || !idx) return null;
-    const limit = type === "market" ? sweepLimit(side, qty, perp, ix, 0.01) : Math.round(Number(pxStr) * 100) || null;
+    const e = evaluate(perp, me, slot, ix, side, type, qty, typedLimit);
+    const limit = e.limit;
     const band = Math.floor((ix * ORDER_BAND_BPS) / BPS);
     const inBand = limit !== null && limit > ix - band && limit < ix + band;
-    // Average fill price for market orders, walking the book.
-    let avg: number | null = null;
-    if (type === "market") {
-      const book = side === "buy" ? perp.asks : perp.bids;
-      let left = qty;
-      let cost = 0;
-      for (const o of book) {
-        const take = Math.min(left, o.qty);
-        cost += take * o.priceBps;
-        left -= take;
-        if (!left) break;
-      }
-      avg = qty - left > 0 ? cost / (qty - left) : null;
-    }
+    // Average fill price for market orders, walking the book as the program matches it.
+    const avg = type === "market" ? e.avg : null;
     const refPx = avg ?? limit ?? ix;
-    const base = me ?? { owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0, tpBps: 0, slBps: 0 };
+    const base = me ?? emptyTrader(perp);
     const signed = side === "buy" ? qty : -qty;
     const after = { ...base, position: base.position + signed, quote: base.quote - Math.round(signed * refPx * LOT_MICRO_PER_BP) };
     const crosses = limit !== null && (side === "buy" ? bestAsk !== undefined && limit >= bestAsk : bestBid !== undefined && limit <= bestBid);
     const takerNow = type === "market" || crosses;
-    const feeMicro = Math.ceil((notional(qty, refPx) * perp.takerFeeBps) / BPS);
-    const imAfter = initialMargin(perp, after, slot, ix);
-    const freeNow = me ? freeCollateral(perp, me, slot, ix) : 0;
-    const imNow = me ? initialMargin(perp, me, slot, ix) : 0;
-    const needed = Math.max(0, imAfter - imNow - freeNow) + (takerNow ? feeMicro : 0);
-    const deposit = needed > 0 ? Math.ceil((needed * 1.1) / 1e4) * 1e4 : 0;
+    const feeMicro = e.feeMicro;
+    const imAfter = e.imAfter;
+    const deposit = depositFor(perp, me, slot, ix, e, takerNow);
     const collAfter = after.collateral + deposit - (takerNow ? feeMicro : 0);
     const liq = liquidationBps(perp, { ...after, collateral: collAfter });
     const eqAfter = equity(perp, { ...after, collateral: collAfter }, ix);
     const lev = eqAfter > 0 ? notional(Math.abs(after.position), ix) / eqAfter : 0;
     const slip = avg !== null && ix ? ((avg - (side === "buy" ? (bestAsk ?? avg) : (bestBid ?? avg))) / avg) * 100 : 0;
     return { limit, avg, inBand, crosses, takerNow, notionalMicro: notional(qty, refPx), feeMicro, imAfter, deposit, liq, lev, slip, posAfter: after.position };
-  }, [perp, idx, ix, side, type, qty, pxStr, slot, me, bestAsk, bestBid]);
+  }, [perp, idx, ix, side, type, qty, typedLimit, slot, me, bestAsk, bestBid]);
 
-  const stale = !!snap?.stale;
   const short = q ? (usdc ?? 0) < q.deposit : false;
   const postBlocked = type === "limit" && postOnly && !!q?.crosses;
 
@@ -131,8 +138,10 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
     if (!q || q.limit === null) return;
     setBusy(true);
     try {
+      // Stale index: only an IOC reduce is accepted, so force IOC.
       await placeOrder(side, q.limit, qty, type === "market" || stale, q.deposit, undefined, useTpsl ? { tpBps, slBps } : undefined);
     } catch {
+      // placeOrder shows its own error toast.
     } finally {
       setBusy(false);
     }
@@ -323,12 +332,75 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
           <Line k="Margin required" hint="A third of position value (3×), plus any loss your open orders would lock in at today's index." v={<Usd micro={q?.imAfter} />} />
           <Line k="Leverage after" v={q ? <span className="num">{q.lev.toFixed(2)}×</span> : "—"} />
           <Line k="Liquidation price" hint="Smoothed FEAR30 level where your equity hits maintenance margin (20% of position value)." v={q?.liq ? <Num value={q.liq / 100} className="text-alert" /> : <span className="text-faint">None</span>} />
-          <Line k={q?.takerNow ? "Fee (0.10%)" : "Fee"} v={q?.takerNow ? <Usd micro={q.feeMicro} /> : <span className="text-faint">$0.00 as maker</span>} />
+          <Line k={q?.takerNow && perp ? `Fee (${(perp.takerFeeBps / 100).toFixed(2)}%)` : "Fee"} v={q?.takerNow ? <Usd micro={q.feeMicro} /> : <span className="text-faint">$0.00 as maker</span>} />
           {q && q.deposit > 0 && <Line k="Deposits from wallet" v={<Usd micro={q.deposit} className="text-signal" />} hint="Added to your account in the same transaction as the order." />}
         </dl>
       </div>
     </div>
   );
+}
+
+const emptyTrader = (perp: PerpState): TraderState => ({ owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0, tpBps: 0, slBps: 0 });
+
+type Eval = {
+  limit: number | null;
+  filled: number;
+  avg: number | null;
+  /** Equity lost right away by filling away from the index EMA (negative = gain). */
+  fillLossMicro: number;
+  feeMicro: number;
+  /** Initial margin after the order, including the instant loss of any resting remainder. */
+  imAfter: number;
+  worstAfter: number;
+  oiAfter: number;
+};
+
+/**
+ * What an order of `qty` would do on-chain: walk the book like perp::place_order
+ * (own orders skipped but using an iteration, at most MAX_FILLS makers), then the
+ * remainder rests (limit) or is dropped (market IOC).
+ */
+function evaluate(perp: PerpState, me: TraderState | null, slot: number, ix: number, side: Side, type: "market" | "limit", qty: number, typedLimit: number | null): Eval {
+  const limit = type === "market" ? sweepLimit(side, qty, perp, ix, 0.01, slot) : typedLimit;
+  const w = limit !== null && qty > 0 ? walkBook(perp, side, qty, slot, limit) : { fills: [], filled: 0, avgBps: null };
+  const dir = side === "buy" ? 1 : -1;
+  let fillLossMicro = 0;
+  let feeMicro = 0;
+  for (const f of w.fills) {
+    fillLossMicro += notional(f.qty, dir * (f.priceBps - ix));
+    feeMicro += Math.ceil((notional(f.qty, f.priceBps) * perp.takerFeeBps) / BPS);
+  }
+  const rest = type === "limit" && limit !== null ? qty - w.filled : 0;
+  const restLoss = limit !== null ? notional(rest, Math.max(0, dir * (limit - ix))) : 0;
+  const base = me ?? emptyTrader(perp);
+  const after = {
+    ...base,
+    position: base.position + dir * w.filled,
+    openBids: base.openBids + (side === "buy" ? rest : 0),
+    openAsks: base.openAsks + (side === "sell" ? rest : 0),
+  };
+  return {
+    limit,
+    filled: w.filled,
+    avg: w.avgBps,
+    fillLossMicro,
+    feeMicro,
+    imAfter: initialMargin(perp, after, slot, ix) + restLoss,
+    worstAfter: Math.max(Math.abs(after.position + after.openBids), Math.abs(after.position - after.openAsks)),
+    oiAfter: oiAfterFills(perp, slot, side, w.fills),
+  };
+}
+
+/**
+ * Wallet USDC to deposit with the order so the program's post-fill check
+ * (equity ≥ initial margin, perp.rs) passes: the new margin, plus the equity a
+ * fill away from the index EMA loses at once, plus the taker fee, less what the
+ * account already has; 10% headroom, rounded up to the cent.
+ */
+function depositFor(perp: PerpState, me: TraderState | null, slot: number, ix: number, e: Eval, takerNow: boolean) {
+  const have = me ? freeCollateral(perp, me, slot, ix) + initialMargin(perp, me, slot, ix) : 0;
+  const needed = Math.max(0, e.imAfter + Math.max(0, e.fillLossMicro) + (takerNow ? e.feeMicro : 0) - have);
+  return needed > 0 ? Math.ceil((needed * 1.1) / 1e4) * 1e4 : 0;
 }
 
 function Input({ label, value, onChange, placeholder, right, sub }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; right?: React.ReactNode; sub?: string }) {

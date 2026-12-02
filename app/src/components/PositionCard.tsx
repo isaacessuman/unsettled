@@ -29,7 +29,8 @@ export function PositionCard({ compact = false }: { compact?: boolean }) {
   const liq = t ? liquidationBps(perp, t) : null;
   const mm = t ? maintenanceMargin(perp, t, ix) : 0;
   const health = t && t.position !== 0 && mm > 0 ? Math.max(0, Math.min(1, (eq - mm) / eq)) : 1;
-  const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix)) : 0;
+  // Withdraw settles funding first, including what accrues before the transaction lands.
+  const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix, snap!.now + 60)) : 0;
   const myOrders = [...perp.bids.map((o) => ({ ...o, side: "buy" as const })), ...perp.asks.map((o) => ({ ...o, side: "sell" as const }))].filter((o) => o.trader === slot);
 
   const run = async (f: () => Promise<unknown>) => {
@@ -38,6 +39,7 @@ export function PositionCard({ compact = false }: { compact?: boolean }) {
       await f();
       setAmt("");
     } catch {
+      // Every action in useActions shows its own error toast.
     } finally {
       setBusy(false);
     }
@@ -86,7 +88,7 @@ export function PositionCard({ compact = false }: { compact?: boolean }) {
             <Row k="Collateral" v={<Usd micro={t.collateral} />} />
             <Row k="Free to withdraw" hint="Collateral not needed for margin. Unrealised profit becomes withdrawable once you close." v={<Usd micro={free} />} />
             {t.position !== 0 && (
-              <Button tone="ghost" className="mt-3 w-full" disabled={busy} onClick={() => run(closePosition)}>
+              <Button tone="ghost" className="mt-3 w-full" disabled={busy} onClick={() => run(() => closePosition())}>
                 Close position at market
               </Button>
             )}
@@ -131,7 +133,7 @@ export function PositionCard({ compact = false }: { compact?: boolean }) {
               <Button
                 tone="ghost"
                 className="mt-[22px] h-[46px] py-0"
-                disabled={busy || !(+amt > 0) || (mode === "withdraw" && slot < 0)}
+                disabled={busy || !(+amt > 0) || (mode === "withdraw" && (slot < 0 || +amt * 1e6 > free))}
                 onClick={() => run(() => (mode === "deposit" ? deposit(Math.round(+amt * 1e6)) : withdraw(Math.round(+amt * 1e6))))}
               >
                 {mode === "deposit" ? "Deposit" : "Withdraw"}

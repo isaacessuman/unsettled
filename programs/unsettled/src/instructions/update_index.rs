@@ -69,11 +69,19 @@ pub fn handle_update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladde
     let sigma = fear::thirty_day_vol(vols.clone()).ok_or(ErrorCode::NoUsableQuotes)?;
     let bps = to_bps(sigma);
     let idx = &mut ctx.accounts.index;
-    idx.fear30_ema_bps = if idx.update_count == 0 {
+    let first = idx.update_count == 0;
+    idx.fear30_ema_bps = if first {
         bps
     } else {
-        let prev = idx.fear30_ema_bps as f64 / 10_000.0;
-        to_bps(fear::ema(prev, sigma, now - idx.updated_ts, FEAR_EMA_HALF_LIFE_SECS))
+        // Clamp the sample near the current EMA and cap the time step, so one
+        // manipulated pool in one transaction can only nudge the EMA (~5% at most).
+        fear::smoothed_bps(idx.fear30_ema_bps, bps, now - idx.updated_ts)
+    };
+    // Depth caps open interest: let it fall at once but rise only gradually.
+    let depth = if first || idx.depth_micro == 0 {
+        depth as u64
+    } else {
+        (depth as u64).min(idx.depth_micro.saturating_add(idx.depth_micro * MAX_DEPTH_GROWTH_BPS / 10_000).max(1_000_000))
     };
     idx.fear30_bps = bps;
     idx.spot_micro = spot_micro;
@@ -82,7 +90,7 @@ pub fn handle_update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladde
     idx.ladder_vol_bps = ladder_vol_bps;
     idx.ladders_used = vols.len() as u8;
     idx.strikes_used = strikes_used;
-    idx.depth_micro = depth as u64;
+    idx.depth_micro = depth;
     idx.update_count += 1;
     msg!("FEAR30 {} bps (ema {}), spot {}, {} strikes", bps, idx.fear30_ema_bps, spot_micro, strikes_used);
     Ok(())
