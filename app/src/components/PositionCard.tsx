@@ -30,7 +30,9 @@ export function PositionCard({ compact = false }: { compact?: boolean }) {
   const mm = t ? maintenanceMargin(perp, t, ix) : 0;
   const health = t && t.position !== 0 && mm > 0 ? Math.max(0, Math.min(1, (eq - mm) / eq)) : 1;
   // Withdraw settles funding first, including what accrues before the transaction lands.
-  const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix, snap!.now + 60)) : 0;
+  // While FEAR30 is stale only flat accounts with no orders can withdraw (perp_ix.rs handle_withdraw).
+  const lockedByStale = !!t && !!snap?.stale && (t.position !== 0 || t.openBids > 0 || t.openAsks > 0);
+  const free = t && !lockedByStale ? Math.max(0, freeCollateral(perp, t, slot, ix, snap!.now + 60)) : 0;
   const myOrders = [...perp.bids.map((o) => ({ ...o, side: "buy" as const })), ...perp.asks.map((o) => ({ ...o, side: "sell" as const }))].filter((o) => o.trader === slot);
 
   const run = async (f: () => Promise<unknown>) => {

@@ -1731,6 +1731,11 @@ export type Unsettled = {
       "code": 6039,
       "name": "seatInUse",
       "msg": "This seat has a position, orders or more than $10; only its owner can close it"
+    },
+    {
+      "code": 6040,
+      "name": "orderTooSmall",
+      "msg": "Limit orders that don't fill right away need at least 100 contracts"
     }
   ],
   "types": [

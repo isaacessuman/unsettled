@@ -29,6 +29,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [usdc, setUsdc] = useState<number | null>(null);
   const [sol, setSol] = useState<number | null>(null);
+  const [balanceNonce, setBalanceNonce] = useState(0);
   const newest = useRef<string | undefined>(undefined);
   const histBusy = useRef(false);
   const oldest = useRef<string | undefined>(undefined);
@@ -40,7 +41,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const applied = useRef(0);
   const latest = useRef<Snapshot | null>(null);
 
-  const refresh = useCallback(async (): Promise<Snapshot | null> => {
+  const refreshSnap = useCallback(async (): Promise<Snapshot | null> => {
     const seq = ++started.current;
     try {
       const s = await fetchSnapshot(connection);
@@ -84,20 +85,31 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     }
   }, [connection]);
 
+  /** After the user acts: new snapshot and wallet balances right away. */
+  const refresh = useCallback(async () => {
+    setBalanceNonce((n) => n + 1);
+    return refreshSnap();
+  }, [refreshSnap]);
+
   useEffect(() => {
     let alive = true;
+    let n = 0;
     const tick = async () => {
-      if (!alive) return;
-      await refresh();
-      await loadHistory();
+      // Background tabs don't poll; they catch up when shown again.
+      if (!alive || document.hidden) return;
+      await refreshSnap();
+      if (n++ % 2 === 0) await loadHistory();
     };
     tick();
     const id = setInterval(tick, 3000);
+    const onShow = () => !document.hidden && tick();
+    document.addEventListener("visibilitychange", onShow);
     return () => {
       alive = false;
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onShow);
     };
-  }, [refresh, loadHistory]);
+  }, [refreshSnap, loadHistory]);
 
   // Wallet balances.
   useEffect(() => {
@@ -114,12 +126,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
       setUsdc(tok ? Number(tok.value.amount) : 0);
     };
     load();
-    const id = setInterval(load, 4000);
+    const id = setInterval(() => !document.hidden && load(), 6000);
     return () => {
       alive = false;
       clearInterval(id);
     };
-  }, [connection, publicKey, snap?.now]);
+  }, [connection, publicKey, balanceNonce]);
 
   const slot = useMemo(() => {
     if (!publicKey || !snap?.perp) return -1;

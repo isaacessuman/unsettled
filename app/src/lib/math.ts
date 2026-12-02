@@ -11,7 +11,8 @@ export const notional = (qty: number, bps: number) => qty * bps * LOT_MICRO_PER_
 export function markBps(p: PerpState, indexBps: number) {
   const bid = p.bids.length ? Math.max(...p.bids.map((o) => o.priceBps)) : undefined;
   const ask = p.asks.length ? Math.min(...p.asks.map((o) => o.priceBps)) : undefined;
-  const raw = bid !== undefined && ask !== undefined ? Math.floor((bid + ask) / 2) : p.lastTradeBps > 0 ? p.lastTradeBps : indexBps;
+  // Mid only when both sides quote; otherwise the index (as perp.rs mark_bps), never the last trade.
+  const raw = bid !== undefined && ask !== undefined ? Math.floor((bid + ask) / 2) : indexBps;
   const band = Math.floor((indexBps * MARK_BAND_BPS) / BPS);
   return Math.min(Math.max(raw, indexBps - band), indexBps + band);
 }

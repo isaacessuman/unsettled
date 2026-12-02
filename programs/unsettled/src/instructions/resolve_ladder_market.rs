@@ -11,7 +11,7 @@ use crate::{
 /// Permissionless: anyone can settle a ladder strike with a Pyth price.
 ///
 /// The first successful call fixes the ladder's settlement price from a fully
-/// verified SOL/USD update published in [expiry, expiry + 120s]. If nobody
+/// verified SOL/USD update published in [expiry, expiry + RESOLVE_WINDOW_SECS]. If nobody
 /// settles within an hour, any update published after expiry is accepted so
 /// the ladder cannot get stuck. Every later strike reuses the stored price.
 #[derive(Accounts)]

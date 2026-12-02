@@ -30,6 +30,8 @@ export const LOT_MICRO_PER_BP = 100; // one contract = $0.0001 per bp of FEAR30
 export const BPS = 10_000;
 export const MARK_BAND_BPS = 500;
 export const ORDER_BAND_BPS = 5_000;
+/** Program MIN_RESTING_QTY: smaller remainders never rest; an unfilled limit order this small is refused. */
+export const MIN_RESTING_QTY = 100;
 export const INDEX_STALE_SECS = 1_800;
 export const FUNDING_PERIOD_SECS = 86_400;
 export const FUNDING_SCALE = 1_000_000;

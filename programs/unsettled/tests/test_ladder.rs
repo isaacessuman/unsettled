@@ -324,7 +324,7 @@ fn rejects_bad_price_updates() {
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry - 1), "PriceOutsideWindow"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 121), "PriceOutsideWindow"),
         // Only the first few seconds after expiry count, so a resolver can't pick from minutes of prices.
-        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 11), "PriceOutsideWindow"),
+        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 61), "PriceOutsideWindow"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 2_00_000_000, expiry + 5), "PriceTooUncertain"),
         (set_price(&mut env.svm, r, f, true, 0, 0, expiry + 5), "InvalidPrice"),
     ];

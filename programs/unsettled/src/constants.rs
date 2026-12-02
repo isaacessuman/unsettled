@@ -22,7 +22,7 @@ pub const MIN_MARKET_SECS: i64 = 300;
 /// A settlement price must be published within this many seconds after expiry.
 /// Short on purpose: Pyth publishes every ~400 ms, so a resolver can only choose
 /// among a few seconds of prices, not minutes of them.
-pub const RESOLVE_WINDOW_SECS: i64 = 10;
+pub const RESOLVE_WINDOW_SECS: i64 = 60;
 /// If nobody resolved inside the window, after this long any price published
 /// after expiry (and before `now`) is accepted, so a ladder can never get stuck.
 pub const FALLBACK_AFTER_SECS: i64 = 3_600;

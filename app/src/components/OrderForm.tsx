@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions, type Side } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
-import { BPS, IS_LOCAL, LOT_MICRO_PER_BP, ORDER_BAND_BPS } from "@/lib/config";
+import { BPS, IS_LOCAL, LOT_MICRO_PER_BP, MIN_RESTING_QTY, ORDER_BAND_BPS } from "@/lib/config";
 import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiAfterFills, oiCap, walkBook } from "@/lib/math";
 import type { PerpState, TraderState } from "@/lib/chain";
 import { Button, Num, Usd } from "./ui";
@@ -115,7 +115,11 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
     const eqAfter = equity(perp, { ...after, collateral: collAfter }, ix);
     const lev = eqAfter > 0 ? notional(Math.abs(after.position), ix) / eqAfter : 0;
     const slip = avg !== null && ix ? ((avg - (side === "buy" ? (bestAsk ?? avg) : (bestBid ?? avg))) / avg) * 100 : 0;
-    return { limit, avg, inBand, crosses, takerNow, notionalMicro: notional(qty, refPx), feeMicro, imAfter, deposit, liq, lev, slip, posAfter: after.position };
+    // Limit orders: under 100 contracts that fill nothing are refused; a small leftover is dropped.
+    const leftover = type === "limit" && limit !== null ? qty - e.filled : 0;
+    const tooSmall = leftover > 0 && leftover < MIN_RESTING_QTY && e.filled === 0;
+    const dropped = leftover > 0 && leftover < MIN_RESTING_QTY && e.filled > 0 ? leftover : 0;
+    return { limit, avg, inBand, crosses, takerNow, notionalMicro: notional(qty, refPx), feeMicro, imAfter, deposit, liq, lev, slip, posAfter: after.position, tooSmall, dropped, filled: e.filled };
   }, [perp, idx, ix, side, type, qty, typedLimit, slot, me, bestAsk, bestBid]);
 
   const short = q ? (usdc ?? 0) < q.deposit : false;
@@ -132,7 +136,9 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   const fillRef = q?.avg ?? ix;
   const pnlAt = (bps: number) => ((bps - fillRef) * (q?.posAfter ?? 0) * LOT_MICRO_PER_BP) / 1e6;
 
-  const blocked = !q || qty <= 0 || q.limit === null || !q.inBand || busy || (stale && !reducing) || postBlocked || tpBad || slBad;
+  // TP/SL is set in the same transaction, so the order must fill as sized (else set_triggers fails).
+  const tpslTooBig = useTpsl && qty > maxQty;
+  const blocked = !q || qty <= 0 || q.limit === null || !q.inBand || busy || (stale && !reducing) || postBlocked || tpBad || slBad || !!q?.tooSmall || tpslTooBig;
 
   const submit = async () => {
     if (!q || q.limit === null) return;
@@ -311,6 +317,9 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
         {q && q.limit === null && type === "market" && qty > 0 && <p className="text-[11.5px] text-bone">No {side === "buy" ? "sellers" : "buyers"} on the book right now. Try a limit order.</p>}
         {postBlocked && <p className="text-[11.5px] text-alert">This price would fill right away. Move it behind the {side === "buy" ? "best ask" : "best bid"} or turn off Post only.</p>}
         {stale && <p className="text-[11.5px] text-alert">FEAR30 is stale. Only orders that reduce your position are allowed.</p>}
+        {q?.tooSmall && <p className="text-[11.5px] text-alert">Limit orders that rest on the book need at least {MIN_RESTING_QTY} contracts.</p>}
+        {q && q.dropped > 0 && <p className="text-[11.5px] text-muted">{q.filled.toLocaleString()} fill now; the last {q.dropped} are under {MIN_RESTING_QTY} and won&apos;t rest.</p>}
+        {tpslTooBig && <p className="text-[11.5px] text-alert">With TP/SL the whole size must fill now. Lower it to {maxQty.toLocaleString()} or less.</p>}
 
         <dl className="space-y-1 border-t border-graphite pt-2.5 text-[12px]">
           {type === "market" ? (
@@ -370,7 +379,9 @@ function evaluate(perp: PerpState, me: TraderState | null, slot: number, ix: num
     fillLossMicro += notional(f.qty, dir * (f.priceBps - ix));
     feeMicro += Math.ceil((notional(f.qty, f.priceBps) * perp.takerFeeBps) / BPS);
   }
-  const rest = type === "limit" && limit !== null ? qty - w.filled : 0;
+  // The program drops remainders under MIN_RESTING_QTY.
+  const left = type === "limit" && limit !== null ? qty - w.filled : 0;
+  const rest = left >= MIN_RESTING_QTY ? left : 0;
   const restLoss = limit !== null ? notional(rest, Math.max(0, dir * (limit - ix))) : 0;
   const base = me ?? emptyTrader(perp);
   const after = {

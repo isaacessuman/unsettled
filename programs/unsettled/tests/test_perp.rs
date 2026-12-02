@@ -426,8 +426,8 @@ fn seats_can_be_freed_and_small_orders_dont_rest() {
     deposit(&mut env, 0, 50);
     deposit(&mut env, 1, 5);
 
-    // Below MIN_RESTING_QTY an unfilled order is dropped like an IOC; at it, it rests.
-    order(&mut env, 0, OrderSide::Bid, 7_000, MIN_RESTING_QTY - 1, false).unwrap();
+    // Below MIN_RESTING_QTY a limit order that fills nothing is refused; at it, it rests.
+    expect_err(order(&mut env, 0, OrderSide::Bid, 7_000, MIN_RESTING_QTY - 1, false), "OrderTooSmall");
     assert_eq!(perp(&env).traders[0].open_bids, 0);
     order(&mut env, 0, OrderSide::Bid, 7_000, MIN_RESTING_QTY, false).unwrap();
     assert_eq!(perp(&env).traders[0].open_bids, MIN_RESTING_QTY);

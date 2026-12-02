@@ -460,3 +460,40 @@ Still open: partial liquidation; reducing trades still need IM; `set_risk_params
 `initialize_config` must be called right after deploy (deploy script verifies the admin).
 
 Tests: 23 unit + 10 ladder (2 ignored) + 6 perp. Fork journey from a fresh zero-SOL wallet: 19/19.
+
+## Build log: second forensic pass (Dec 1)
+
+Two fresh reviewers (program, app) plus a full UI walkthrough on the fork. Fixed:
+
+- **Depth cap** could be stacked by calling `update_index` many times in one transaction, and
+  collapsed by passing one thin ladder. Now `fear::bounded_depth`: ±10% per 5 min scaled by elapsed
+  time, zero when no time passes, in both directions.
+- **Resolve window** 10 s → 60 s. The app and keeper settle with Pyth's push account, which doesn't
+  reliably publish inside 10 s; misses fell through to the 1-hour fallback, where the settler picks
+  the moment. The keeper settles every tick, well inside 60 s. (Mainnet: posting a Hermes update for
+  the exact expiry second would remove the window entirely.)
+- **Liquidator reward** is always half the full fee, from insurance when the account is short, so
+  underwater accounts stay worth liquidating. A flat write-off also frees the seat.
+- **Book dust**: an unfilled limit order under 100 contracts is refused (`OrderTooSmall`); a maker
+  order partly filled below 100 leaves the book.
+- **Sponsor**: budgets are reserved synchronously before any await and released if not sent, so
+  parallel requests can't overshoot (tested: a 12-request burst landed exactly to the cap); every
+  request counts toward a per-IP request limit; sends under $1 and sends to yourself are refused;
+  every sponsor-paid token account counts toward the rent caps.
+- **App**: limit orders under 100 blocked with a message; mark mirrors the program (mid or index);
+  withdraw shows $0 free while stale unless flat; TP/SL requires the full size to fill; a 503 from the
+  sponsor is "not sent"; Turnkey refuses to act if the user re-signs into a different account, and
+  ramp/export errors show a toast.
+- **RPC load**: one batched read for the core accounts, wallet balances no longer re-polled on every
+  snapshot, polling pauses in background tabs, trade history every 6 s. 6.9 → 4.1 RPC calls/s per
+  tab. Mainnet needs a private RPC (Helius/Triton) for `NEXT_PUBLIC_RPC_URL`.
+
+Checked in the browser on the fork: limit order (rests; under 100 blocked), market order, market
+close, max withdraw, Crash cover buy, Big move bundle, selling a leg, Hedge my LP, Funds → send USDC
+to a fresh address, Add funds QR. No console errors.
+
+Still open: seat squatting costs ~$480 of refundable capital (48 × $10); partial liquidation;
+reducing trades need IM; `set_risk_params` has no timelock; Hermes-based settlement.
+
+Tests: 24 unit (incl. invariant fuzz, 20 seeds × 1,500 ops) + 10 ladder (2 ignored probes) + 6 perp.
+Fork: journey 22/22, seat lifecycle 7/7, Blink purchase OK. Deployed bytecode matches the build.

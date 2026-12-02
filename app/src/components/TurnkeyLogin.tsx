@@ -86,6 +86,17 @@ function Bridge() {
       if (!a) throw new Error("Couldn't create your Solana wallet");
       return a;
     };
+    // Sessions expire: ask the user to sign in again rather than fail, and refuse to act
+    // if they come back as a different Turnkey user than the connected wallet.
+    const ensureSession = async (expected?: string) => {
+      if (ref.current.authState !== AuthState.Authenticated) {
+        await ref.current.handleLogin({ title: "Your session ended. Sign in to continue" });
+        if (!(await until(() => ref.current.authState === AuthState.Authenticated, 600_000))) throw new Error("Sign-in cancelled");
+      }
+      if (expected && (await account()).address !== expected) {
+        throw new Error("You signed in to a different account. Disconnect and connect again to switch.");
+      }
+    };
     setTurnkeyBridge({
       hasSession: async () => {
         const r = await ready();
@@ -104,19 +115,16 @@ function Bridge() {
         const a = await account();
         return a.address;
       },
-      sign: async (unsignedHex) => {
-        // Sessions expire; ask the user to sign in again instead of failing the trade.
-        if (ref.current.authState !== AuthState.Authenticated) {
-          await ref.current.handleLogin({ title: "Your session ended. Sign in to continue" });
-          if (!(await until(() => ref.current.authState === AuthState.Authenticated, 600_000))) throw new Error("Sign-in cancelled");
-        }
+      sign: async (unsignedHex, expected) => {
+        await ensureSession(expected);
         return ref.current.signTransaction({
           unsignedTransaction: unsignedHex,
           transactionType: "TRANSACTION_TYPE_SOLANA",
           walletAccount: await account(),
         });
       },
-      onRamp: async (usd) => {
+      onRamp: async (usd, expected) => {
+        await ensureSession(expected);
         await ref.current.handleOnRamp({
           walletAccount: await account(),
           lockedCaip2: SOLANA_MAINNET,
@@ -126,7 +134,8 @@ function Bridge() {
           openInNewTab: true,
         });
       },
-      offRamp: async (usdc) => {
+      offRamp: async (usdc, expected) => {
+        await ensureSession(expected);
         await ref.current.handleOffRamp({
           walletAccount: await account(),
           lockedCaip2: SOLANA_MAINNET,
@@ -137,7 +146,8 @@ function Bridge() {
           rpcUrl: RPC_URL,
         });
       },
-      exportKey: async () => {
+      exportKey: async (expected) => {
+        await ensureSession(expected);
         const a = await account();
         await ref.current.handleExportWalletAccount({ address: a.address, keyFormat: "SOLANA" as never });
       },

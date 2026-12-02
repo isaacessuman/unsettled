@@ -293,10 +293,14 @@ impl Perp {
                 OrderSide::Ask => &mut self.asks[i],
             };
             book_order.qty -= fill;
-            let emptied = book_order.qty == 0;
+            // What's left of the maker order leaves the book if it's below the resting
+            // minimum, so partial fills can't fill the book with dust.
+            let left = book_order.qty;
+            let emptied = left < REST_MIN;
+            let released = fill + if emptied { left } else { 0 };
             match maker_side {
-                OrderSide::Bid => self.traders[m].open_bids -= fill,
-                OrderSide::Ask => self.traders[m].open_asks -= fill,
+                OrderSide::Bid => self.traders[m].open_bids -= released,
+                OrderSide::Ask => self.traders[m].open_asks -= released,
             }
             if emptied {
                 *book_order = Order { id: 0, qty: 0, price_bps: 0, trader: 0, _pad: [0; 2] };
@@ -316,6 +320,8 @@ impl Perp {
             out.fee = fee_total as i64;
         }
 
+        // A limit order that fills nothing and is too small to rest is an error, not a no-op.
+        require!(ioc || out.filled > 0 || remaining == 0 || remaining >= REST_MIN, ErrorCode::OrderTooSmall);
         // Remainders too small to rest are dropped, like an IOC (see MIN_RESTING_QTY).
         if rests(remaining, ioc, REST_MIN) {
             let book = match side {
@@ -435,8 +441,9 @@ impl Perp {
             self.insurance -= insurance_used;
             let bad = deficit - insurance_used;
             self.bad_debt += bad;
-            self.traders[ti].collateral = 0;
-            self.traders[ti].quote = 0;
+            // The seat is freed too: its owner doesn't keep a seat whose debt others paid.
+            self.traders[ti] = Trader { owner: Pubkey::default(), collateral: 0, position: 0, quote: 0, funding_snapshot: 0, open_bids: 0, open_asks: 0, tp_bps: 0, sl_bps: 0 };
+            self.trader_count = self.trader_count.saturating_sub(1);
             return Ok(LiqResult { contracts: 0, fee: 0, insurance_used, bad_debt: bad });
         }
         require!(self.equity(ti, risk.index_bps) < self.maintenance_margin(ti, risk.index_bps), ErrorCode::NotLiquidatable);
@@ -445,13 +452,16 @@ impl Perp {
         self.apply_trade(ti, -pos, risk.index_bps)?;
         self.apply_trade(li, pos, risk.index_bps)?;
 
-        // The fee can't exceed what the account still has: otherwise the liquidator's half
-        // would come out of insurance.
-        let fee = ceil_div(notional(pos.abs(), risk.index_bps) * self.liq_fee_bps as i128, BPS).min((self.traders[ti].collateral as i128).max(0));
-        let to_liquidator = fee / 2;
+        // The account pays the fee from what it still has. The liquidator always earns half
+        // the full fee (from insurance if the account is short), so underwater accounts still
+        // get liquidated before they sink further.
+        let full_fee = ceil_div(notional(pos.abs(), risk.index_bps) * self.liq_fee_bps as i128, BPS);
+        let fee = full_fee.min((self.traders[ti].collateral as i128).max(0));
         self.traders[ti].collateral = to_i64(self.traders[ti].collateral as i128 - fee)?;
+        self.insurance = to_i64(self.insurance as i128 + fee)?;
+        let to_liquidator = (full_fee / 2).min((self.insurance as i128).max(0));
+        self.insurance = to_i64(self.insurance as i128 - to_liquidator)?;
         self.traders[li].collateral = to_i64(self.traders[li].collateral as i128 + to_liquidator)?;
-        self.insurance = to_i64(self.insurance as i128 + fee - to_liquidator)?;
 
         let mut insurance_used = 0i64;
         let mut bad = 0i64;
@@ -694,9 +704,14 @@ mod tests {
         tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 300, false, &risk(1))).unwrap();
         tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 300, false, &risk(1))).unwrap();
         let r = RiskCtx { index_bps: 4_000, ..risk(1) };
+        let liq_before = p.traders[2].collateral;
         let out = tx(&mut p, |p| p.liquidate(0, 2, &r)).unwrap();
         assert_eq!(p.traders[0].collateral, 0);
-        assert_eq!(out.insurance_used, 1_000_000 + out.fee - out.fee / 2);
+        // The account can't pay its fee, so insurance pays the liquidator half the full fee
+        // (1% of $120 notional = $1.20 → $0.60) and the rest of insurance covers the deficit.
+        assert_eq!(out.fee, 0);
+        assert_eq!(p.traders[2].collateral - liq_before, 600_000);
+        assert_eq!(out.insurance_used, 400_000);
         assert!(out.bad_debt > 0);
         assert_eq!(p.insurance, 0);
         check_invariants(&p, 1_200_000_000 + 1_000_000);
@@ -739,14 +754,15 @@ mod tests {
 
     #[test]
     fn flat_negative_balance_is_written_off() {
-        let mut p = perp(2);
+        let mut p = perp(3);
         p.insurance = 3_000_000;
-        p.traders[0].collateral = -5_000_000; // e.g. funding pushed a flat maker under water
+        p.traders[0].collateral = -5_000_000; // e.g. a maker fill closed a position at a loss beyond its collateral
         let out = tx(&mut p, |p| p.liquidate(0, 1, &risk(1))).unwrap();
         assert_eq!((out.contracts, out.insurance_used, out.bad_debt), (0, 3_000_000, 2_000_000));
         assert_eq!((p.traders[0].collateral, p.insurance, p.bad_debt), (0, 0, 2_000_000));
+        assert_eq!(p.traders[0].owner, Pubkey::default());
         // A flat account with money in it is not touchable.
-        assert_eq!(tx(&mut p, |p| p.liquidate(1, 0, &risk(1))).unwrap_err(), ErrorCode::NotLiquidatable.into());
+        assert_eq!(tx(&mut p, |p| p.liquidate(1, 2, &risk(1))).unwrap_err(), ErrorCode::NotLiquidatable.into());
     }
 
     /// Tiny deterministic RNG so the fuzz run is reproducible.

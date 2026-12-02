@@ -81,7 +81,7 @@ const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 /** Marks an error whose toast is already showing, so outer guards don't add a second one. */
 const TOASTED = new WeakSet<object>();
 /** HTTP statuses where the sponsor certainly did not send the transaction: off, rate limited, rejected up front. */
-const SPONSOR_NOT_SENT = new Set([400, 429, 501]);
+const SPONSOR_NOT_SENT = new Set([400, 429, 501, 503]);
 const unknownStatus = (status: number | null) =>
   new Error(
     `The gasless relay ${status ? `answered HTTP ${status}` : "could not be reached"}, so we can't tell whether your transaction was sent. Check your transaction history before trying again.`,

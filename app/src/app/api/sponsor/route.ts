@@ -37,6 +37,10 @@ const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v
 const MAX_PER_TRADER_HOUR = num(process.env.SPONSOR_MAX_PER_HOUR, 60);
 const MAX_PER_IP_HOUR = num(process.env.SPONSOR_MAX_PER_IP_HOUR, 120);
 const MAX_TOTAL_HOUR = num(process.env.SPONSOR_MAX_TOTAL_PER_HOUR, 1_500);
+/** Every request (sent or not) counts here, so failing requests can't burn RPC credit for free. */
+const MAX_REQUESTS_PER_IP_HOUR = num(process.env.SPONSOR_MAX_REQUESTS_PER_IP_HOUR, 300);
+/** Smallest sponsored USDC send: a zero or dust send could only farm account rent. */
+const MIN_SEND_MICRO = 1_000_000;
 // Creating a token account costs ~0.002 SOL of rent that its owner could later reclaim,
 // so new accounts paid for by the sponsor are capped per trader and overall.
 const MAX_NEW_ACCOUNTS_PER_TRADER = num(process.env.SPONSOR_MAX_ACCOUNTS_PER_TRADER, 8);
@@ -65,13 +69,26 @@ function recent(key: string) {
   else buckets.delete(key);
   return r;
 }
-function underLimits(keys: [string, number][]) {
-  return keys.every(([k, max]) => recent(k).length < max);
-}
-function charge(keys: string[], n = 1) {
+/**
+ * Checks and books `n` uses of every bucket in one synchronous step (no await in
+ * between), so parallel requests can't all pass the check before any is counted.
+ * Returns an undo for requests that end up not being sent.
+ */
+function reserve(limits: [string, number, number][]): (() => void) | null {
+  if (!limits.every(([k, max, n]) => recent(k).length + n <= max)) return null;
   const now = Date.now();
-  for (const k of keys) buckets.set(k, [...recent(k), ...Array(n).fill(now)]);
+  for (const [k, , n] of limits) if (n) buckets.set(k, [...recent(k), ...Array(n).fill(now)]);
   if (buckets.size > 50_000) for (const k of [...buckets.keys()].slice(0, 10_000)) buckets.delete(k);
+  return () => {
+    for (const [k, , n] of limits) {
+      const r = buckets.get(k);
+      if (!r) continue;
+      for (let i = 0; i < n; i++) {
+        const j = r.lastIndexOf(now);
+        if (j >= 0) r.splice(j, 1);
+      }
+    }
+  };
 }
 
 const bad = (msg: string, status = 400) => Response.json({ error: msg }, { status });
@@ -85,7 +102,9 @@ export async function GET() {
 export async function POST(req: Request) {
   const s = getSponsor();
   if (!s) return bad("Gasless trading is off on this deployment", 501);
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+  // Behind Vercel (or any proxy that overwrites these), the first forwarded address is the client.
+  const ip = req.headers.get("x-vercel-forwarded-for") || req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+  if (!reserve([[`req:${ip}`, MAX_REQUESTS_PER_IP_HOUR, 1]])) return bad("Too many requests. Try again later or pay the fee yourself.", 429);
 
   let tx: Transaction;
   try {
@@ -106,7 +125,7 @@ export async function POST(req: Request) {
 
   // 2. Every instruction must be on the list, and at least one must do something for the trader.
   const pmMarkets: PublicKey[] = [];
-  const atas: { ata: PublicKey; mint: PublicKey; owner: PublicKey; payer: PublicKey }[] = [];
+  const atas: Ata[] = [];
   const usdcRecipients = new Set<string>();
   const names: string[] = [];
   let seatDeposit = 0;
@@ -155,6 +174,8 @@ export async function POST(req: Request) {
       if (ix.data[0] !== 12 || ix.keys.length !== 4) return bad("Only USDC transfers are sponsored");
       const [source, mint, dest, authority] = ix.keys.map((k) => k.pubkey);
       if (!mint.equals(USDC_MINT) || !source.equals(traderUsdc) || !authority.equals(trader)) return bad("Only USDC from your own wallet");
+      if (dest.equals(traderUsdc)) return bad("Can't send to yourself");
+      if (ix.data.length < 10 || ix.data.readBigUInt64LE(1) < BigInt(MIN_SEND_MICRO)) return bad("Sponsored sends start at $1");
       usdcRecipients.add(dest.toBase58());
       useful++;
       continue;
@@ -163,6 +184,27 @@ export async function POST(req: Request) {
   }
   if (!useful) return bad("Nothing to sponsor");
   if (names.includes("register_trader") && seatDeposit < MIN_SEAT_DEPOSIT) return bad("A new seat needs a deposit of at least $1 in the same transaction");
+
+  // Book the budgets now, before any await; undo them if the transaction isn't sent.
+  // Every token account the sponsor would pay rent for counts, existing or not.
+  const newAccounts = atas.filter((a) => a.payer.equals(s.publicKey)).length;
+  const undo = reserve([
+    [`t:${owner}`, MAX_PER_TRADER_HOUR, 1],
+    [`ip:${ip}`, MAX_PER_IP_HOUR, 1],
+    ["all", MAX_TOTAL_HOUR, 1],
+    [`a:${owner}`, MAX_NEW_ACCOUNTS_PER_TRADER, newAccounts],
+    ["a:all", MAX_NEW_ACCOUNTS_PER_HOUR, newAccounts],
+  ]);
+  if (!undo) return bad("Too many sponsored transactions right now. Try again later or pay the fee yourself.", 429);
+  const res = await relay(s, tx, trader, pmMarkets, atas, usdcRecipients).catch(() => bad("Network unavailable, try again", 503));
+  // 200 = sent; 502 = we tried to send, so it may have landed. Anything else wasn't sent.
+  if (res.status !== 200 && res.status !== 502) undo();
+  return res;
+}
+
+type Ata = { ata: PublicKey; mint: PublicKey; owner: PublicKey; payer: PublicKey };
+
+async function relay(s: Keypair, tx: Transaction, trader: PublicKey, pmMarkets: PublicKey[], atas: Ata[], usdcRecipients: Set<string>): Promise<Response> {
 
   // Token accounts: the trader's own outcome-token accounts on our markets, or the USDC
   // account of a recipient the trader is paying in this transaction.
@@ -182,18 +224,6 @@ export async function POST(req: Request) {
     const recipient = a.mint.equals(USDC_MINT) && usdcRecipients.has(a.ata.toBase58());
     if (!outcome && !recipient) return bad("Token accounts are sponsored only for ladder outcome tokens or a USDC recipient");
   }
-  const sponsoredAtas = atas.filter((a) => a.payer.equals(s.publicKey)).map((a) => a.ata);
-  const missing = sponsoredAtas.length ? ((await conn.getMultipleAccountsInfo(sponsoredAtas).catch(() => [])) as unknown[]).filter((a) => !a).length : 0;
-
-  const txKeys: [string, number][] = [
-    [`t:${owner}`, MAX_PER_TRADER_HOUR],
-    [`ip:${ip}`, MAX_PER_IP_HOUR],
-    ["all", MAX_TOTAL_HOUR],
-  ];
-  if (!underLimits(txKeys)) return bad("Too many sponsored transactions right now. Try again later or pay the fee yourself.", 429);
-  if (missing && (recent(`a:${owner}`).length + missing > MAX_NEW_ACCOUNTS_PER_TRADER || recent("a:all").length + missing > MAX_NEW_ACCOUNTS_PER_HOUR)) {
-    return bad("Too many new token accounts sponsored. Try again later or pay the fee yourself.", 429);
-  }
 
   // 3. Sign as fee payer, simulate the exact bytes we will send (signatures checked), send.
   tx.partialSign(s);
@@ -202,9 +232,6 @@ export async function POST(req: Request) {
   const sim = await conn.simulateTransaction(VersionedTransaction.deserialize(raw), { sigVerify: true, replaceRecentBlockhash: false }).catch(() => null);
   if (!sim) return bad("Network unavailable, try again", 503);
   if (sim.value.err) return Response.json({ error: JSON.stringify(sim.value.err), logs: sim.value.logs ?? [] }, { status: 422 });
-  // Charge the budgets only for transactions that will actually land.
-  charge(txKeys.map(([k]) => k));
-  if (missing) charge([`a:${owner}`, "a:all"], missing);
   try {
     const sig = await conn.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 });
     // The client rebroadcasts these exact bytes until they confirm or expire.

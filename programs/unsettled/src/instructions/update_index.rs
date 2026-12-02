@@ -77,11 +77,14 @@ pub fn handle_update_index<'info>(ctx: Context<'info, UpdateIndex<'info>>, ladde
         // manipulated pool in one transaction can only nudge the EMA (~5% at most).
         fear::smoothed_bps(idx.fear30_ema_bps, bps, now - idx.updated_ts)
     };
-    // Depth caps open interest: let it fall at once but rise only gradually.
+    // Depth caps open interest. It may move at most MAX_DEPTH_GROWTH_BPS per
+    // MAX_EMA_STEP_SECS, scaled by time since the last update, in either direction:
+    // repeated calls in one transaction can't inflate it, and passing one thin ladder
+    // can't collapse it for everyone.
     let depth = if first || idx.depth_micro == 0 {
         depth as u64
     } else {
-        (depth as u64).min(idx.depth_micro.saturating_add(idx.depth_micro * MAX_DEPTH_GROWTH_BPS / 10_000).max(1_000_000))
+        fear::bounded_depth(idx.depth_micro, depth as u64, now - idx.updated_ts)
     };
     idx.fear30_bps = bps;
     idx.spot_micro = spot_micro;

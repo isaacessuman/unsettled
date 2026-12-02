@@ -82,4 +82,6 @@ pub enum ErrorCode {
     VaultShort,
     #[msg("This seat has a position, orders or more than $10; only its owner can close it")]
     SeatInUse,
+    #[msg("Limit orders that don't fill right away need at least 100 contracts")]
+    OrderTooSmall,
 }

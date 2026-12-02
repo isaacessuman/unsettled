@@ -9,6 +9,18 @@ import { useActions, useSponsored } from "@/lib/actions";
 import { IS_LOCAL } from "@/lib/config";
 import { fmtMicro } from "@/lib/math";
 import { RAMPS_ENABLED, TurnkeyWalletName, turnkeyFunds } from "@/lib/turnkey";
+import { useToast } from "@/lib/toast";
+
+/** Runs a Turnkey modal action and shows a toast if it fails (closing the modal is not an error). */
+function useTurnkeyAction() {
+  const toast = useToast();
+  return (title: string, run: () => Promise<void>) =>
+    run().catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/cancel|closed|abort/i.test(msg)) return;
+      toast.push({ kind: "error", title, detail: msg });
+    });
+}
 
 type Tab = "add" | "send" | "out";
 const Ctx = createContext<{ open: (tab?: Tab) => void } | null>(null);
@@ -93,6 +105,7 @@ function Panel({ tab, setTab, close }: { tab: Tab; setTab: (t: Tab) => void; clo
 }
 
 function AddFunds({ address, isEmail }: { address: string; isEmail: boolean }) {
+  const act = useTurnkeyAction();
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const sponsored = useSponsored();
@@ -107,7 +120,7 @@ function AddFunds({ address, isEmail }: { address: string; isEmail: boolean }) {
     <div className="space-y-4">
       {RAMPS_ENABLED && isEmail && (
         <button
-          onClick={() => turnkeyFunds.onRamp(100).catch(() => {})}
+          onClick={() => act("Couldn't open the card purchase", () => turnkeyFunds.onRamp(address, 100))}
           className="w-full rounded-xl bg-signal px-4 py-3 text-sm font-semibold text-ink transition hover:brightness-110"
         >
           Buy USDC with card or bank
@@ -216,12 +229,15 @@ function SendUsdc({ balance, onSent }: { balance: number | null; onSent: () => v
 }
 
 function CashOut({ isEmail, goSend }: { isEmail: boolean; goSend: () => void }) {
+  const act = useTurnkeyAction();
+  const { publicKey } = useWallet();
+  const address = publicKey?.toBase58() ?? "";
   const [warned, setWarned] = useState(false);
   return (
     <div className="space-y-4 text-sm">
       <p className="text-xs text-muted">Withdraw from the perp first (Account panel) so the USDC is back in your wallet.</p>
       {RAMPS_ENABLED && isEmail ? (
-        <button onClick={() => turnkeyFunds.offRamp().catch(() => {})} className="w-full rounded-xl bg-signal px-4 py-3 font-semibold text-ink hover:brightness-110">
+        <button onClick={() => act("Couldn't open the cash-out", () => turnkeyFunds.offRamp(address))} className="w-full rounded-xl bg-signal px-4 py-3 font-semibold text-ink hover:brightness-110">
           Sell USDC to your bank or card
         </button>
       ) : null}
@@ -236,7 +252,7 @@ function CashOut({ isEmail, goSend }: { isEmail: boolean; goSend: () => void }) 
             Your email wallet is yours. Import the key into Phantom or Solflare to use it anywhere. Anyone who sees it can take your funds, so never share it.
           </p>
           {warned ? (
-            <button onClick={() => turnkeyFunds.exportKey().catch(() => {})} className="mt-3 rounded-lg bg-alert/90 px-3 py-1.5 text-xs font-semibold text-ink">
+            <button onClick={() => act("Couldn't export the key", () => turnkeyFunds.exportKey(address))} className="mt-3 rounded-lg bg-alert/90 px-3 py-1.5 text-xs font-semibold text-ink">
               Show my key in Turnkey&apos;s secure window
             </button>
           ) : (

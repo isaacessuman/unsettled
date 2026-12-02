@@ -23,7 +23,9 @@ export function AccountBox() {
   const im = t ? initialMargin(perp, t, slot, ix) : 0;
   const mm = t ? maintenanceMargin(perp, t, ix) : 0;
   // Withdraw settles funding first, including what accrues before the transaction lands.
-  const free = t ? Math.max(0, freeCollateral(perp, t, slot, ix, snap.now + 60)) : 0;
+  // While FEAR30 is stale only flat accounts with no orders can withdraw (perp_ix.rs handle_withdraw).
+  const lockedByStale = !!t && snap.stale && (t.position !== 0 || t.openBids > 0 || t.openAsks > 0);
+  const free = t && !lockedByStale ? Math.max(0, freeCollateral(perp, t, slot, ix, snap.now + 60)) : 0;
   const usage = eq > 0 ? Math.min(1, im / eq) : 0;
   const lev = t && eq > 0 ? notional(Math.abs(t.position), ix) / eq : 0;
   const max = mode === "deposit" ? (usdc ?? 0) : free;

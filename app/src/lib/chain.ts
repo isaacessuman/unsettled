@@ -172,11 +172,9 @@ export type Snapshot = {
 };
 
 export async function fetchSnapshot(conn: Connection): Promise<Snapshot> {
-  const [cfgInfo, idxInfo, perpInfo, pyth, slot] = await Promise.all([
-    conn.getAccountInfo(CONFIG_PDA),
-    conn.getAccountInfo(INDEX_PDA),
-    conn.getAccountInfo(PERP_PDA),
-    conn.getAccountInfo(PYTH_SOL_USD),
+  // One batched read for the four core accounts (RPC budgets matter on mainnet).
+  const [[cfgInfo, idxInfo, perpInfo, pyth], slot] = await Promise.all([
+    conn.getMultipleAccountsInfo([CONFIG_PDA, INDEX_PDA, PERP_PDA, PYTH_SOL_USD]),
     conn.getSlot(),
   ]);
   const now = (await conn.getBlockTime(slot).catch(() => null)) ?? Math.floor(Date.now() / 1000);

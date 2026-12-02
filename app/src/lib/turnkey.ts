@@ -31,14 +31,14 @@ export type TurnkeyBridge = {
   /** True once Turnkey has loaded and finds a live session. */
   hasSession: () => Promise<boolean>;
   /** Hex-encoded unsigned transaction in, hex-encoded signed transaction out. */
-  sign: (unsignedHex: string) => Promise<string>;
+  sign: (unsignedHex: string, expectedAddress?: string) => Promise<string>;
   logout: () => Promise<void>;
   /** Card / bank purchase of USDC on Solana straight into this wallet (Coinbase or MoonPay via Turnkey). */
-  onRamp: (usd?: number) => Promise<void>;
+  onRamp: (usd?: number, expectedAddress?: string) => Promise<void>;
   /** Sell USDC from this wallet for cash. */
-  offRamp: (usdc?: number) => Promise<void>;
+  offRamp: (usdc?: number, expectedAddress?: string) => Promise<void>;
   /** Shows the wallet's private key in Turnkey's secure export screen, so the user can take it anywhere. */
-  exportKey: () => Promise<void>;
+  exportKey: (expectedAddress?: string) => Promise<void>;
 };
 
 let bridge: TurnkeyBridge | null = null;
@@ -97,11 +97,11 @@ export class TurnkeyAdapter extends BaseSignerWalletAdapter {
     if (!this.key) throw new Error("Sign in first");
     const b = await getBridge();
     if (tx instanceof VersionedTransaction) {
-      const signed = await b.sign(Buffer.from(tx.serialize()).toString("hex"));
+      const signed = await b.sign(Buffer.from(tx.serialize()).toString("hex"), this.key.toBase58());
       return VersionedTransaction.deserialize(Buffer.from(signed, "hex")) as T;
     }
     const legacy = tx as Transaction;
-    const signedHex = await b.sign(legacy.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("hex"));
+    const signedHex = await b.sign(legacy.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("hex"), this.key.toBase58());
     const signed = Transaction.from(Buffer.from(signedHex, "hex"));
     // Keep the original object (and any signatures already on it) and copy ours across.
     const mine = signed.signatures.find((s) => s.publicKey.equals(this.key!));
@@ -115,9 +115,9 @@ export class TurnkeyAdapter extends BaseSignerWalletAdapter {
 export const RAMPS_ENABLED = TURNKEY_ENABLED && process.env.NEXT_PUBLIC_TURNKEY_RAMPS === "1";
 /** Email-wallet extras, for the Funds panel. Each opens a Turnkey modal. */
 export const turnkeyFunds = {
-  onRamp: async (usd?: number) => (await getBridge()).onRamp(usd),
-  offRamp: async (usdc?: number) => (await getBridge()).offRamp(usdc),
-  exportKey: async () => (await getBridge()).exportKey(),
+  onRamp: async (address: string, usd?: number) => (await getBridge()).onRamp(usd, address),
+  offRamp: async (address: string, usdc?: number) => (await getBridge()).offRamp(usdc, address),
+  exportKey: async (address: string) => (await getBridge()).exportKey(address),
 };
 
 /** For wallet autoConnect: reconnect silently only if a Turnkey session is still alive. */

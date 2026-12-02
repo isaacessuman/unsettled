@@ -214,6 +214,15 @@ pub fn ema(prev: f64, sample: f64, dt_secs: i64, half_life_secs: i64) -> f64 {
 /// One manipulation-resistant EMA step in bps: the sample is clamped to the previous
 /// EMA ± `EMA_SAMPLE_BAND_BPS` and the step to `MAX_EMA_STEP_SECS`, so one update moves
 /// the EMA by at most ~5% and a second update in the same second by nothing.
+/// Moves `prev` toward `sample` by at most MAX_DEPTH_GROWTH_BPS of `prev` per
+/// MAX_EMA_STEP_SECS of elapsed time (nothing when no time has passed).
+pub fn bounded_depth(prev: u64, sample: u64, dt_secs: i64) -> u64 {
+    let dt = dt_secs.clamp(0, crate::constants::MAX_EMA_STEP_SECS) as u128;
+    let step = (prev as u128 * crate::constants::MAX_DEPTH_GROWTH_BPS as u128 * dt
+        / (10_000 * crate::constants::MAX_EMA_STEP_SECS as u128)) as u64;
+    sample.clamp(prev.saturating_sub(step), prev.saturating_add(step))
+}
+
 pub fn smoothed_bps(prev_bps: u32, sample_bps: u32, dt_secs: i64) -> u32 {
     use crate::constants::{EMA_SAMPLE_BAND_BPS, FEAR_EMA_HALF_LIFE_SECS, MAX_EMA_STEP_SECS};
     let band = (prev_bps as u64 * EMA_SAMPLE_BAND_BPS as u64 / 10_000) as u32;
@@ -224,6 +233,19 @@ pub fn smoothed_bps(prev_bps: u32, sample_bps: u32, dt_secs: i64) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn depth_moves_slowly_and_not_within_one_transaction() {
+        // Same timestamp: repeated updates can't move it at all.
+        assert_eq!(bounded_depth(1_000_000_000, 50_000_000_000, 0), 1_000_000_000);
+        assert_eq!(bounded_depth(1_000_000_000, 1, 0), 1_000_000_000);
+        // A full step allows ±10%; half a step ±5%.
+        assert_eq!(bounded_depth(1_000_000_000, 50_000_000_000, 300), 1_100_000_000);
+        assert_eq!(bounded_depth(1_000_000_000, 1, 150), 950_000_000);
+        // Long gaps are capped at one step; small honest moves pass through.
+        assert_eq!(bounded_depth(1_000_000_000, 5_000_000_000, 86_400), 1_100_000_000);
+        assert_eq!(bounded_depth(1_000_000_000, 1_020_000_000, 60), 1_020_000_000);
+    }
+
     #[test]
     fn one_extreme_sample_only_nudges_the_ema() {
         use super::smoothed_bps;
