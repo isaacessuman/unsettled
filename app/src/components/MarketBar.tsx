@@ -5,6 +5,7 @@ import { fundingRatePct, markBps, notional, oiCap } from "@/lib/math";
 import { Mark } from "./Logo";
 import { Num, Usd } from "./ui";
 import { Tooltip } from "./Tooltip";
+import type { PerpState } from "@/lib/chain";
 
 const compact = (n: number) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 
@@ -108,6 +109,7 @@ export function MarketBar() {
         <Cell label="SOL (Pyth)">
           <Usd micro={snap?.spotMicro} />
         </Cell>
+        {perp?.pendingRisk && <RiskChange p={perp.pendingRisk} cur={perp} />}
         <Cell label="Index updated">
           <span className={`num flex items-center gap-1.5 ${snap?.stale ? "text-alert" : ""}`}>
             <span className={`size-1.5 rounded-full ${snap?.stale ? "bg-alert" : "animate-pulse bg-signal"}`} />
@@ -116,6 +118,27 @@ export function MarketBar() {
         </Cell>
       </div>
     </div>
+  );
+}
+
+/** A timelocked risk change: what changes and when it can take effect. */
+function RiskChange({ p, cur }: { p: NonNullable<PerpState["pendingRisk"]>; cur: PerpState }) {
+  const pctOf = (bps: number) => `${(bps / 100).toFixed(2)}%`;
+  const diffs = [
+    ["Initial margin", cur.imBps, p.imBps, pctOf],
+    ["Maintenance", cur.mmBps, p.mmBps, pctOf],
+    ["Taker fee", cur.takerFeeBps, p.takerFeeBps, pctOf],
+    ["Liquidation fee", cur.liqFeeBps, p.liqFeeBps, pctOf],
+    ["OI / depth", cur.oiDepthBps, p.oiDepthBps, pctOf],
+    ["Max position", cur.maxPosition, p.maxPosition, (n: number) => n.toLocaleString()],
+    ["Max open interest", cur.maxOpenInterest, p.maxOpenInterest, (n: number) => n.toLocaleString()],
+  ] as const;
+  const changes = diffs.filter(([, a, b]) => a !== b).map(([k, a, b, f]) => `${k} ${f(a)} → ${f(b)}`);
+  const when = new Date(p.effectiveTs * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return (
+    <Cell label="Risk change queued" hint={`Timelocked for a day so you can adjust first. ${changes.join(" · ") || "No value changes."}`}>
+      <span className="num text-alert">from {when}</span>
+    </Cell>
   );
 }
 

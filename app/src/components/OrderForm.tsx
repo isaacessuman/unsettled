@@ -4,7 +4,7 @@ import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions, type Side } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
 import { BPS, IS_LOCAL, LOT_MICRO_PER_BP, MIN_RESTING_QTY, ORDER_BAND_BPS } from "@/lib/config";
-import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiAfterFills, oiCap, walkBook } from "@/lib/math";
+import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiAfterFills, oiCap, openOrderLoss, walkBook } from "@/lib/math";
 import type { PerpState, TraderState } from "@/lib/chain";
 import { Button, Num, Usd } from "./ui";
 import { Tooltip } from "./Tooltip";
@@ -70,7 +70,7 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
       const e = evaluate(perp, me, slot, ix, side, type, n, lim);
       if (e.limit === null) return false;
       if (type === "market" && e.filled < n) return false;
-      if (e.worstAfter > perp.maxPosition) return false;
+      if (e.worstAfter > perp.maxPosition && !(e.worstAfter < e.worstBefore)) return false;
       if (e.oiAfter > perp.openInterest && e.oiAfter > cap) return false;
       return depositFor(perp, me, slot, ix, e, true) <= (usdc ?? 0);
     };
@@ -349,7 +349,7 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
   );
 }
 
-const emptyTrader = (perp: PerpState): TraderState => ({ owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0, tpBps: 0, slBps: 0 });
+const emptyTrader = (perp: PerpState): TraderState => ({ owner: "", collateral: 0, position: 0, quote: 0, fundingSnapshot: perp.cumFunding, openBids: 0, openAsks: 0, tpBps: 0, slBps: 0, lastActiveTs: 0 });
 
 type Eval = {
   limit: number | null;
@@ -361,7 +361,13 @@ type Eval = {
   /** Initial margin after the order, including the instant loss of any resting remainder. */
   imAfter: number;
   worstAfter: number;
+  worstBefore: number;
   oiAfter: number;
+  /** Only shrinks the position (no flip, no extra worst case): the program then needs
+   *  equity ≥ open-order loss instead of initial margin (perp.rs place_order). */
+  reduces: boolean;
+  /** Open-order loss after the order (existing orders + any resting remainder). */
+  openLossAfter: number;
 };
 
 /**
@@ -390,6 +396,13 @@ function evaluate(perp: PerpState, me: TraderState | null, slot: number, ix: num
     openBids: base.openBids + (side === "buy" ? rest : 0),
     openAsks: base.openAsks + (side === "sell" ? rest : 0),
   };
+  const worst = (t: TraderState) => Math.max(Math.abs(t.position + t.openBids), Math.abs(t.position - t.openAsks));
+  const worstAfter = worst(after);
+  const worstBefore = worst(base);
+  const reduces =
+    worstAfter <= worstBefore &&
+    Math.abs(after.position) < Math.abs(base.position) &&
+    (after.position === 0 || after.position > 0 === base.position > 0);
   return {
     limit,
     filled: w.filled,
@@ -397,8 +410,11 @@ function evaluate(perp: PerpState, me: TraderState | null, slot: number, ix: num
     fillLossMicro,
     feeMicro,
     imAfter: initialMargin(perp, after, slot, ix) + restLoss,
-    worstAfter: Math.max(Math.abs(after.position + after.openBids), Math.abs(after.position - after.openAsks)),
+    worstAfter,
+    worstBefore,
     oiAfter: oiAfterFills(perp, slot, side, w.fills),
+    reduces,
+    openLossAfter: openOrderLoss(perp, slot, ix) + restLoss,
   };
 }
 
@@ -410,7 +426,8 @@ function evaluate(perp: PerpState, me: TraderState | null, slot: number, ix: num
  */
 function depositFor(perp: PerpState, me: TraderState | null, slot: number, ix: number, e: Eval, takerNow: boolean) {
   const have = me ? freeCollateral(perp, me, slot, ix) + initialMargin(perp, me, slot, ix) : 0;
-  const needed = Math.max(0, e.imAfter + Math.max(0, e.fillLossMicro) + (takerNow ? e.feeMicro : 0) - have);
+  const required = e.reduces ? e.openLossAfter : e.imAfter;
+  const needed = Math.max(0, required + Math.max(0, e.fillLossMicro) + (takerNow ? e.feeMicro : 0) - have);
   return needed > 0 ? Math.ceil((needed * 1.1) / 1e4) * 1e4 : 0;
 }
 

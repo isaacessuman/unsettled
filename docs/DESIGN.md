@@ -497,3 +497,42 @@ reducing trades need IM; `set_risk_params` has no timelock; Hermes-based settlem
 
 Tests: 24 unit (incl. invariant fuzz, 20 seeds × 1,500 ops) + 10 ladder (2 ignored probes) + 6 perp.
 Fork: journey 22/22, seat lifecycle 7/7, Blink purchase OK. Deployed bytecode matches the build.
+
+## Build log: closing the open items (Dec 1)
+
+Layout change: `Trader.last_active_ts` and `Perp.pending_risk` (perp account now 6,400 bytes). Free
+on mainnet (not deployed yet); the fork was reset and reseeded.
+
+- **Seat squatting**: a flat seat with no orders can be freed by anyone if it holds ≤ $10 *or* has
+  had no fill for 7 days (`SEAT_IDLE_SECS`); the balance always goes to the owner. Activity means a
+  fill (taker, maker or liquidation) or registering, so tiny deposits don't keep a seat.
+- **Partial liquidation**: after cancelling the account's orders, the liquidator takes the smallest
+  q (binary search) with `equity − fee(q) ≥ IM(|pos| − q)`; all of it when less than $50 would
+  remain or no q works. Trading at the index leaves equity unchanged and `liq_fee < mm < im`, so the
+  condition is monotonic. Write-offs only apply after a full takeover.
+- **Reducing orders**: an order that shrinks |position| without flipping and without raising the
+  worst case needs `equity ≥ open-order loss`, not IM. Over-cap positions (after a cap cut) may
+  still shrink. The order ticket mirrors both rules.
+- **Risk timelock**: `set_risk_params` queues; the permissionless `apply_risk_params` applies after
+  24 h. Lowering only the position/OI caps is immediate. Sending the current values cancels. The
+  queue shows in the market bar and in `/api/perp` (`pendingRiskChange`).
+- **Config front-running**: `initialize_config` takes the program and its ProgramData and requires
+  `upgrade_authority == admin`.
+- **Settlement**: a posted receiver account must be from [expiry, expiry + 2 s]. Hermes serves signed
+  prices for any past second, so the keeper (`scripts/hermes-settle.cjs`, `SETTLE=hermes`, default
+  off-fork) posts the exact expiry update whenever it runs: no window to pick from. The push feed
+  account (only holds the latest price) keeps 60 s. The last-resort fallback moved from 1 h to 24 h.
+  Also fixed: the keeper only tried to settle 60–110 s after expiry, outside the push window; it now
+  settles 15–55 s after (push) or any time after 5 s (Hermes).
+
+Hermes has required an API key since Aug 2026 (`PYTH_API_KEY`, sent as a Bearer token; never
+commit it). Without one, or if Hermes fails, the keeper falls back to the push feed inside its 60 s
+window. The Hermes post-and-settle path is written against Pyth's receiver SDK but has **not yet run
+end to end**: the fork test got `401 unauthorized` from Hermes. The program side (2 s window for
+posted accounts, 60 s for the push account, 24 h fallback) is covered by LiteSVM tests.
+
+Verified on the reset fork: journey 22/22, seat lifecycle 7/7, Blink purchase, a 5.5-min ladder
+settled by the keeper from the push feed 21 s after expiry (all 4 strikes), a queued IM change
+shown in the market bar then cancelled.
+
+Tests: 26 unit + 11 ladder (2 ignored probes) + 6 perp = 43.

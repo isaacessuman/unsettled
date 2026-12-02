@@ -67,8 +67,11 @@ Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
   5 minutes, ladders inside a day of expiry are ignored, and reported depth moves at most 10% per 5 minutes.
 - Funding uses the book mid only when both sides exist (else the index), clamped to index ±5%.
   Limit orders under 100 contracts are refused and partly filled orders under 100 leave the book, so it can't be filled with dust.
-- Idle seats can be freed (`close_trader`); settlement prices must come from the first 60 s after expiry.
-- Liquidators are always paid (from insurance when the account can't), so underwater accounts get closed.
+- Seats can't be squatted: anyone can free a flat seat holding ≤ $10, or one with no fill for 7 days (the balance goes back to its owner).
+- Settlement uses the exact expiry price: the keeper posts the Hermes update for the expiry second (accepted only from the first 2 s); the push feed account gets 60 s; a 24 h fallback keeps ladders from getting stuck.
+- Liquidation is partial: just enough is taken to restore initial margin (all of it when under $50 would remain), and liquidators are always paid, from insurance if needed.
+- Orders that only shrink a position need non-negative equity, not initial margin, so you can always cut risk.
+- Risk-parameter changes are timelocked 24 h and shown in the app and `/api/perp`; only lowering caps is immediate. `initialize_config` requires the program's upgrade authority, so the deploy can't be front-run.
 - A randomized invariant test (20 seeds × 1,500 ops) checks after every step that positions
   net to zero and the vault covers every claim. `/proof` runs the same solvency check live.
 - Inherited risks, stated plainly: pm-AMM is unaudited and has a single-key upgrade authority.
@@ -119,7 +122,7 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 
 | | Status |
 |---|---|
-| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (40 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
+| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (43 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
 | Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
 | Crash cover: buy, sell and claim on our pm-AMM ladder markets, plus Big move and Range bundles | Real |
 | Crash cover as Blinks (`/actions.json`, `/api/actions/cover`) | Real; tested end to end on the fork. Unfurling on X needs the live domain registered with Dialect |

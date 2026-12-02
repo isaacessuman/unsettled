@@ -1,0 +1,9 @@
+overrides:
+  # jito-ts (via @pythnetwork/solana-utils) pins web3.js 1.77, whose rpc-websockets import breaks under pnpm.
+  "jito-ts>@solana/web3.js": "^1.98.0"
+# Optional native speedups; the pure-JS fallbacks are fine for scripts.
+allowBuilds:
+  bigint-buffer: false
+  bufferutil: false
+  protobufjs: false
+  utf-8-validate: false

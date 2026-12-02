@@ -30,6 +30,16 @@ export async function GET(req: Request) {
       indexStale: stale,
       fees: { takerPct: pct(p.takerFeeBps), liquidationPct: pct(p.liqFeeBps) },
       margin: { initialPct: pct(p.imBps), maintenancePct: pct(p.mmBps) },
+      // Risk changes are timelocked a day; anyone can apply them after effectiveAt.
+      pendingRiskChange: p.pendingRisk
+        ? {
+            effectiveAt: new Date(p.pendingRisk.effectiveTs * 1000).toISOString(),
+            margin: { initialPct: pct(p.pendingRisk.imBps), maintenancePct: pct(p.pendingRisk.mmBps) },
+            fees: { takerPct: pct(p.pendingRisk.takerFeeBps), liquidationPct: pct(p.pendingRisk.liqFeeBps) },
+            maxPosition: p.pendingRisk.maxPosition,
+            maxOpenInterest: p.pendingRisk.maxOpenInterest,
+          }
+        : null,
       insuranceUsd: p.insurance / 1e6,
       traders: p.traderCount,
       bids: levels(p.bids),

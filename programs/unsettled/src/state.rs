@@ -89,6 +89,25 @@ pub struct Trader {
     pub tp_bps: u32,
     /// Stop-loss level on the FEAR30 EMA (bps); 0 = off.
     pub sl_bps: u32,
+    /// Registration or last fill (unix seconds). Flat seats idle for `SEAT_IDLE_SECS` can be freed.
+    pub last_active_ts: i64,
+}
+
+/// A queued `set_risk_params` change, applicable by anyone once `effective_ts` passes.
+#[zero_copy]
+#[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRisk {
+    pub max_position: u64,
+    pub max_open_interest: u64,
+    pub effective_ts: i64,
+    pub im_bps: u32,
+    pub mm_bps: u32,
+    pub taker_fee_bps: u32,
+    pub liq_fee_bps: u32,
+    pub oi_depth_bps: u32,
+    /// 1 when a change is queued.
+    pub active: u32,
 }
 
 #[zero_copy]
@@ -141,6 +160,7 @@ pub struct Perp {
     pub bump: u8,
     pub vault_bump: u8,
     pub _pad: [u8; 4],
+    pub pending_risk: PendingRisk,
     pub traders: [Trader; MAX_TRADERS],
     pub bids: [Order; MAX_ORDERS],
     pub asks: [Order; MAX_ORDERS],

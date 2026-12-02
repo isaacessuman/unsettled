@@ -83,12 +83,25 @@ fn params() -> RiskParams {
     RiskParams { im_bps: 3_334, mm_bps: 2_000, taker_fee_bps: 10, liq_fee_bps: 100, oi_depth_bps: 10_000, max_position: 500, max_open_interest: 10_000 }
 }
 
+/// LiteSVM deploys with the upgradeable loader; make `authority` the upgrade authority
+/// (only it may call initialize_config) and return the ProgramData address.
+fn set_upgrade_authority(svm: &mut LiteSVM, authority: Pubkey) -> Pubkey {
+    let loader = anchor_lang::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+    let pd = Pubkey::find_program_address(&[unsettled::id().as_ref()], &loader).0;
+    let mut acc = svm.get_account(&pd).expect("program data");
+    acc.data[12] = 1;
+    acc.data[13..45].copy_from_slice(authority.as_ref());
+    svm.set_account(pd, acc).unwrap();
+    pd
+}
+
 fn setup(n: usize) -> Env {
     let mut svm = LiteSVM::new();
     svm.add_program(unsettled::id(), include_bytes!(concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/unsettled.so"))).unwrap();
     set_time(&mut svm, NOW);
     let admin = Keypair::new();
     svm.airdrop(&admin.pubkey(), 10_000_000_000).unwrap();
+    let program_data = set_upgrade_authority(&mut svm, admin.pubkey());
     let mint = Pubkey::new_unique();
     let mut data = vec![0u8; 82];
     data[0..4].copy_from_slice(&1u32.to_le_bytes());
@@ -106,6 +119,8 @@ fn setup(n: usize) -> Env {
             index: pda(&[INDEX_SEED]),
             wallet: pda(&[WALLET_SEED]),
             collateral_mint: mint,
+            program: unsettled::id(),
+            program_data: Some(program_data),
             system_program: system_program::ID,
         }
         .to_account_metas(None),
@@ -267,8 +282,12 @@ fn liquidation_on_chain_and_stale_index_reduce_only() {
     expect_err(liquidate(&mut env, 0, 2), "NotLiquidatable");
     set_index(&mut env, 6_000, NOW, 1_000_000 * USD); // FEAR30 EMA collapses to 60%
     liquidate(&mut env, 0, 2).unwrap();
+    // Partial: just enough is taken to bring trader 0 back above initial margin.
     let p = perp(&env);
-    assert_eq!((p.traders[0].position, p.traders[2].position), (0, 350));
+    let taken = p.traders[2].position;
+    assert!(taken > 0 && taken < 350, "took {taken}");
+    assert_eq!(p.traders[0].position, 350 - taken);
+    expect_err(liquidate(&mut env, 0, 2), "NotLiquidatable");
     assert_solvent(&env);
 
     // Index goes stale: opening is blocked, closing still works with no oracle.
@@ -280,7 +299,7 @@ fn liquidation_on_chain_and_stale_index_reduce_only() {
     order(&mut env, 1, OrderSide::Bid, 6_000, 100, false).unwrap(); // short rests a bid while live
     set_time(&mut env.svm, NOW + INDEX_STALE_SECS + 1);
     order(&mut env, 2, OrderSide::Ask, 6_000, 100, true).unwrap(); // long exits while stale
-    assert_eq!(perp(&env).traders[2].position, 250);
+    assert_eq!(perp(&env).traders[2].position, taken - 100);
     assert_solvent(&env);
 }
 
@@ -299,8 +318,34 @@ fn admin_only_risk_params() {
     let bad = RiskParams { mm_bps: 4_000, ..params() };
     let admin = env.admin.insecure_clone();
     expect_err(send(&mut env.svm, ix(admin.pubkey(), bad), &admin), "InvalidRiskParams");
+    // Lowering a cap applies at once.
     send(&mut env.svm, ix(admin.pubkey(), RiskParams { max_position: 12, ..params() }), &admin).unwrap();
     assert_eq!(perp(&env).max_position, 12);
+
+    // Anything else waits a day, then anyone can apply it.
+    let apply = || {
+        Instruction::new_with_bytes(
+            unsettled::id(),
+            &unsettled::instruction::ApplyRiskParams {}.data(),
+            unsettled::accounts::ApplyRiskParams { perp: pda(&[PERP_SEED]) }.to_account_metas(None),
+        )
+    };
+    let tighter = RiskParams { im_bps: 5_000, max_position: 12, ..params() };
+    send(&mut env.svm, ix(admin.pubkey(), tighter), &admin).unwrap();
+    let p = perp(&env);
+    assert_eq!((p.im_bps, p.pending_risk.active, p.pending_risk.im_bps), (3_334, 1, 5_000));
+    expect_err(send(&mut env.svm, apply(), &mallory), "RiskChangeNotReady");
+    set_time(&mut env.svm, NOW + RISK_TIMELOCK_SECS - 1);
+    expect_err(send(&mut env.svm, apply(), &mallory), "RiskChangeNotReady");
+    set_time(&mut env.svm, NOW + RISK_TIMELOCK_SECS);
+    send(&mut env.svm, apply(), &mallory).unwrap();
+    let p = perp(&env);
+    assert_eq!((p.im_bps, p.pending_risk.active), (5_000, 0));
+    // Raising a cap is queued too; sending the current values cancels the queue.
+    send(&mut env.svm, ix(admin.pubkey(), RiskParams { im_bps: 5_000, max_position: 900, ..params() }), &admin).unwrap();
+    assert_eq!((perp(&env).max_position, perp(&env).pending_risk.active), (12, 1));
+    send(&mut env.svm, ix(admin.pubkey(), RiskParams { im_bps: 5_000, max_position: 12, ..params() }), &admin).unwrap();
+    assert_eq!(perp(&env).pending_risk.active, 0);
     let _ = &env.mint;
 }
 
@@ -452,10 +497,20 @@ fn seats_can_be_freed_and_small_orders_dont_rest() {
     );
     send(&mut env.svm, ix, &k).unwrap();
     expect_err(close_seat(&mut env, 2, 0, dest0), "SeatInUse");
-    close_seat(&mut env, 0, 0, dest0).unwrap();
+    // ...until it has gone a week without a fill: parking $10.01 doesn't hold a seat.
+    set_time(&mut env.svm, NOW + SEAT_IDLE_SECS - 1);
+    expect_err(close_seat(&mut env, 2, 0, dest0), "SeatInUse");
+    set_time(&mut env.svm, NOW + SEAT_IDLE_SECS);
+    close_seat(&mut env, 2, 0, dest0).unwrap();
     assert_eq!(token_balance(&env.svm, dest0), 1_000 * USD);
 
+    // The owner can always close their own flat seat, whatever it holds.
+    deposit(&mut env, 2, 20);
+    let dest2 = env.traders[2].1;
+    close_seat(&mut env, 2, 2, dest2).unwrap();
+    assert_eq!(token_balance(&env.svm, dest2), 1_000 * USD);
+
     let p = perp(&env);
-    assert_eq!(p.trader_count, 1);
+    assert_eq!(p.trader_count, 0);
     assert_solvent(&env);
 }

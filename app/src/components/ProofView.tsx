@@ -119,10 +119,10 @@ const ago = (now: number, t: number) => {
 };
 
 const TESTS = [
-  { n: "20", t: "Unit tests", b: "Matching, margin, funding, liquidation, triggers, the FEAR30 maths and the public feed reader, in programs/unsettled/src." },
+  { n: "26", t: "Unit tests", b: "Matching, margin, funding, partial liquidation, reduce-only margin, triggers, the FEAR30 maths and the public feed reader, in programs/unsettled/src." },
   { n: "20 × 1,500", t: "Random-trading fuzz", b: "20 seeds of 1,500 random orders, cancels, price moves, liquidations and TP/SL. After every step: vault covers every claim, open interest matches positions." },
-  { n: "10", t: "Ladder tests on a VM", b: "Create, price, resolve with a real Pyth account, reject early or stale prices, admin-only fee sweep. Runs the real pm-AMM program." },
-  { n: "5", t: "Perp tests on a VM", b: "Deposit → trade → funding → liquidation → withdraw end to end, a stranger firing your take-profit, and admin fee withdrawal that can't touch traders' money." },
+  { n: "11", t: "Ladder tests on a VM", b: "Create, price, resolve at the exact expiry price (posted Hermes update or push feed), reject early, late or unverified prices, only the upgrade authority can initialise, admin-only fee sweep. Runs the real pm-AMM program." },
+  { n: "6", t: "Perp tests on a VM", b: "Deposit → trade → funding → partial liquidation → withdraw end to end, a stranger firing your take-profit, 24 h timelocked risk changes, idle seats freed, and admin fee withdrawal that can't touch traders' money." },
 ];
 
 const REAL: { what: string; status: "real" | "fork" | "not-yet"; note: string }[] = [

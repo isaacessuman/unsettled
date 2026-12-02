@@ -79,6 +79,18 @@ fn expect_err<T: std::fmt::Debug>(res: Result<T, String>, needle: &str) {
     assert!(e.contains(needle), "expected `{needle}` in:\n{e}");
 }
 
+/// LiteSVM deploys with the upgradeable loader; make `authority` the upgrade authority
+/// (only it may call initialize_config) and return the ProgramData address.
+fn set_upgrade_authority(svm: &mut LiteSVM, authority: Pubkey) -> Pubkey {
+    let loader = anchor_lang::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+    let pd = Pubkey::find_program_address(&[unsettled::id().as_ref()], &loader).0;
+    let mut acc = svm.get_account(&pd).expect("program data");
+    acc.data[12] = 1;
+    acc.data[13..45].copy_from_slice(authority.as_ref());
+    svm.set_account(pd, acc).unwrap();
+    pd
+}
+
 fn setup() -> Env {
     let mut svm = LiteSVM::new();
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures");
@@ -90,6 +102,7 @@ fn setup() -> Env {
 
     let admin = Keypair::new();
     svm.airdrop(&admin.pubkey(), 10_000_000_000).unwrap();
+    let program_data = set_upgrade_authority(&mut svm, admin.pubkey());
 
     // A 6-decimal USDC stand-in.
     let mint = Pubkey::new_unique();
@@ -115,10 +128,20 @@ fn setup() -> Env {
             index: pda(&[INDEX_SEED], &unsettled::id()),
             wallet,
             collateral_mint: mint,
+            program: unsettled::id(),
+            program_data: Some(program_data),
             system_program: system_program::ID,
         }
         .to_account_metas(None),
     );
+    // Only the upgrade authority can create the config: nobody can front-run the deploy.
+    let mallory = Keypair::new();
+    svm.airdrop(&mallory.pubkey(), 1_000_000_000).unwrap();
+    let mut stolen = ix.clone();
+    stolen.accounts[0].pubkey = mallory.pubkey();
+    expect_err(send(&mut svm, &[stolen.clone()], &mallory, &[&mallory]), "NotUpgradeAuthority");
+    stolen.accounts.iter_mut().find(|m| m.pubkey == program_data).unwrap().pubkey = unsettled::id(); // omit ProgramData
+    expect_err(send(&mut svm, &[stolen], &mallory, &[&mallory]), "NotUpgradeAuthority");
     send(&mut svm, &[ix], &admin, &[&admin]).unwrap();
     // The wallet PDA pays rent for the markets it creates.
     svm.airdrop(&wallet, 2_000_000_000).unwrap();
@@ -178,7 +201,16 @@ fn create_market_ix_priced(env: &Env, signer: Pubkey, ladder: Pubkey, index: u8,
 
 /// Writes a PriceUpdateV2 account with the given values.
 fn set_price(svm: &mut LiteSVM, owner: Pubkey, feed: [u8; 32], verified: bool, price_usd_e8: i64, conf: u64, publish_time: i64) -> Pubkey {
-    let key = Pubkey::new_unique();
+    set_price_at(svm, Pubkey::new_unique(), owner, feed, verified, price_usd_e8, conf, publish_time)
+}
+
+/// The sponsored push feed account for SOL/USD (shard 0).
+fn push_feed() -> Pubkey {
+    Pubkey::find_program_address(&[&0u16.to_le_bytes(), &SOL_USD_FEED], &PYTH_PUSH_ORACLE_ID).0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_price_at(svm: &mut LiteSVM, key: Pubkey, owner: Pubkey, feed: [u8; 32], verified: bool, price_usd_e8: i64, conf: u64, publish_time: i64) -> Pubkey {
     let mut d = PRICE_UPDATE_V2_DISCRIMINATOR.to_vec();
     d.extend_from_slice(&[7u8; 32]); // write authority
     if verified { d.push(1) } else { d.extend_from_slice(&[0, 5]) }
@@ -281,22 +313,23 @@ fn resolves_every_strike_on_one_pyth_price() {
     let mut env = setup();
     let expiry = NOW + 30 * DAY;
     let ladder = build_ladder(&mut env, 0, expiry, &[55, 60, 65]);
-    let good = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 61_25_000_000, 3_000_000, expiry + 5);
+    let good = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 61_25_000_000, 3_000_000, expiry + 1);
 
     expect_err(resolve(&mut env, ladder, 0, good), "NotExpired");
 
-    set_time(&mut env.svm, expiry + 60);
+    // A Hermes price for the expiry second can be posted and used long after expiry.
+    set_time(&mut env.svm, expiry + 3_600);
     resolve(&mut env, ladder, 0, good).unwrap();
 
     // Later strikes reuse the stored price, whatever account is passed.
-    let other = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 10_00_000_000, 1, expiry + 6);
+    let other = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 10_00_000_000, 1, expiry + 2);
     resolve(&mut env, ladder, 1, other).unwrap();
     resolve(&mut env, ladder, 2, good).unwrap();
 
     let l = read_ladder(&env, ladder);
     assert!(l.settled);
     assert_eq!(l.settle_price, 61_250_000);
-    assert_eq!(l.settle_publish_time, expiry + 5);
+    assert_eq!(l.settle_publish_time, expiry + 1);
     assert_eq!(l.resolved_mask, 0b111);
     // $61.25 is below $65 → YES; not below $55 or $60 → NO.
     let expected = [NO, NO, YES];
@@ -323,10 +356,12 @@ fn rejects_bad_price_updates() {
         (set_price(&mut env.svm, r, f, false, 60_00_000_000, 1, expiry + 5), "PriceNotFullyVerified"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry - 1), "PriceOutsideWindow"),
         (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 121), "PriceOutsideWindow"),
-        // Only the first few seconds after expiry count, so a resolver can't pick from minutes of prices.
-        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 61), "PriceOutsideWindow"),
-        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 2_00_000_000, expiry + 5), "PriceTooUncertain"),
-        (set_price(&mut env.svm, r, f, true, 0, 0, expiry + 5), "InvalidPrice"),
+        // A posted (Hermes) price must be from the first 2 s, so a resolver can't pick among prices.
+        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 1, expiry + 3), "PriceOutsideWindow"),
+        // The push feed account gets 60 s, not more.
+        (set_price_at(&mut env.svm, push_feed(), r, f, true, 60_00_000_000, 1, expiry + 61), "PriceOutsideWindow"),
+        (set_price(&mut env.svm, r, f, true, 60_00_000_000, 2_00_000_000, expiry + 1), "PriceTooUncertain"),
+        (set_price(&mut env.svm, r, f, true, 0, 0, expiry + 1), "InvalidPrice"),
     ];
     for (acc, err) in cases {
         expect_err(resolve(&mut env, ladder, 0, acc), err);
@@ -335,13 +370,26 @@ fn rejects_bad_price_updates() {
 }
 
 #[test]
-fn fallback_accepts_late_price_after_an_hour() {
+fn push_feed_settles_within_a_minute() {
+    let mut env = setup();
+    let expiry = NOW + DAY;
+    let ladder = build_ladder(&mut env, 0, expiry, &[60]);
+    set_time(&mut env.svm, expiry + 45);
+    let push = set_price_at(&mut env.svm, push_feed(), PYTH_RECEIVER_ID, SOL_USD_FEED, true, 61_00_000_000, 1, expiry + 40);
+    resolve(&mut env, ladder, 0, push).unwrap();
+    let l = read_ladder(&env, ladder);
+    assert_eq!((l.settle_price, l.settle_publish_time), (61_000_000, expiry + 40));
+    assert_eq!(market_data(&env, l.markets[0])[MARKET_WINNING_SIDE], NO, "$61 ≥ $60 → NO");
+}
+
+#[test]
+fn fallback_accepts_late_price_after_a_day() {
     let mut env = setup();
     let expiry = NOW + DAY;
     let ladder = build_ladder(&mut env, 0, expiry, &[60]);
     let late = set_price(&mut env.svm, PYTH_RECEIVER_ID, SOL_USD_FEED, true, 59_00_000_000, 1, expiry + 1_800);
 
-    set_time(&mut env.svm, expiry + 1_900);
+    set_time(&mut env.svm, expiry + FALLBACK_AFTER_SECS - 1);
     expect_err(resolve(&mut env, ladder, 0, late), "PriceOutsideWindow");
 
     set_time(&mut env.svm, expiry + FALLBACK_AFTER_SECS);

@@ -35,6 +35,20 @@ export type TraderState = {
   /** Take-profit / stop-loss on the smoothed FEAR30 (bps), 0 = off. */
   tpBps: number;
   slBps: number;
+  /** Registration or last fill (unix s); a flat seat idle 7 days can be freed by anyone. */
+  lastActiveTs: number;
+};
+
+/** A queued risk-parameter change (timelocked a day; anyone applies it after effectiveTs). */
+export type PendingRisk = {
+  effectiveTs: number;
+  imBps: number;
+  mmBps: number;
+  takerFeeBps: number;
+  liqFeeBps: number;
+  oiDepthBps: number;
+  maxPosition: number;
+  maxOpenInterest: number;
 };
 
 export type OrderState = { id: number; qty: number; priceBps: number; trader: number };
@@ -57,6 +71,7 @@ export type PerpState = {
   liqFeeBps: number;
   oiDepthBps: number;
   traderCount: number;
+  pendingRisk: PendingRisk | null;
   traders: TraderState[]; // all 48 slots, empty ones have owner = default
   bids: OrderState[];
   asks: OrderState[];
@@ -121,6 +136,19 @@ function decodePerp(data: Buffer): PerpState {
     liqFeeBps: n(x.liq_fee_bps),
     oiDepthBps: n(x.oi_depth_bps),
     traderCount: n(x.trader_count),
+    pendingRisk:
+      n(x.pending_risk.active) === 1
+        ? {
+            effectiveTs: n(x.pending_risk.effective_ts),
+            imBps: n(x.pending_risk.im_bps),
+            mmBps: n(x.pending_risk.mm_bps),
+            takerFeeBps: n(x.pending_risk.taker_fee_bps),
+            liqFeeBps: n(x.pending_risk.liq_fee_bps),
+            oiDepthBps: n(x.pending_risk.oi_depth_bps),
+            maxPosition: n(x.pending_risk.max_position),
+            maxOpenInterest: n(x.pending_risk.max_open_interest),
+          }
+        : null,
     traders: x.traders.map((t: any) => ({
       owner: t.owner.toBase58(),
       collateral: n(t.collateral),
@@ -131,6 +159,7 @@ function decodePerp(data: Buffer): PerpState {
       openAsks: n(t.open_asks),
       tpBps: n(t.tp_bps),
       slBps: n(t.sl_bps),
+      lastActiveTs: n(t.last_active_ts),
     })),
     bids: orders(x.bids).sort((a, b) => b.priceBps - a.priceBps || a.id - b.id),
     asks: orders(x.asks).sort((a, b) => a.priceBps - b.priceBps || a.id - b.id),

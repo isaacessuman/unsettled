@@ -55,6 +55,10 @@ pub mod unsettled {
         instructions::perp_ix::handle_set_risk_params(ctx, params)
     }
 
+    pub fn apply_risk_params(ctx: Context<ApplyRiskParams>) -> Result<()> {
+        instructions::perp_ix::handle_apply_risk_params(ctx)
+    }
+
     pub fn register_trader(ctx: Context<RegisterTrader>) -> Result<u16> {
         instructions::perp_ix::handle_register_trader(ctx)
     }

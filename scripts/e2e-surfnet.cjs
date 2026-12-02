@@ -65,7 +65,9 @@ async function main() {
   const wallet = pda([Buffer.from("wallet")]);
   if (!(await connection.getAccountInfo(config))) {
     await program.methods.initializeConfig([...live.feed])
-      .accountsPartial({ admin: kp.publicKey, config, wallet, collateralMint: USDC, systemProgram: SystemProgram.programId })
+      .accountsPartial({ admin: kp.publicKey, config, wallet, collateralMint: USDC, program: programId,
+        programData: PublicKey.findProgramAddressSync([programId.toBuffer()], new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111"))[0],
+        systemProgram: SystemProgram.programId })
       .rpc();
     console.log("config initialised; market authority PDA:", wallet.toBase58());
   }

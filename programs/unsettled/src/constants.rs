@@ -19,13 +19,18 @@ pub const MAX_STRIKES: usize = 8;
 /// pm-AMM requires markets to last at least 5 minutes.
 pub const MIN_MARKET_SECS: i64 = 300;
 
-/// A settlement price must be published within this many seconds after expiry.
-/// Short on purpose: Pyth publishes every ~400 ms, so a resolver can only choose
-/// among a few seconds of prices, not minutes of them.
+/// Settling with the push feed account: its price must be from the first 60 s after
+/// expiry (the push feed doesn't update often enough for a tighter window).
 pub const RESOLVE_WINDOW_SECS: i64 = 60;
-/// If nobody resolved inside the window, after this long any price published
-/// after expiry (and before `now`) is accepted, so a ladder can never get stuck.
-pub const FALLBACK_AFTER_SECS: i64 = 3_600;
+/// A price posted from Hermes (any receiver account other than the push feed) must be
+/// from the first 2 s after expiry. Hermes serves signed prices for any past second, so
+/// this can always be met, even long after expiry, and leaves the settler no real choice.
+pub const POSTED_WINDOW_SECS: i64 = 2;
+/// Pyth push oracle: owns the always-current sponsored feed account (shard 0).
+pub const PYTH_PUSH_ORACLE_ID: Pubkey = pubkey!("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
+/// Last resort (e.g. a Wormhole guardian-set change made old updates unpostable): after
+/// this long any price published after expiry is accepted, so a ladder can never get stuck.
+pub const FALLBACK_AFTER_SECS: i64 = 86_400;
 /// Reject prices whose confidence interval is wider than 1/50 = 2% of price.
 pub const MAX_CONF_DIVISOR: u64 = 50;
 /// Largest accepted strike: $1,000,000 (keeps market names under 64 bytes).
@@ -89,6 +94,15 @@ pub const MIN_RESTING_QTY: u64 = 100;
 /// A flat trader slot with no orders and at most this much collateral can be closed by
 /// anyone (the balance goes back to its owner), so idle seats can't be squatted.
 pub const SEAT_DUST_MICRO: i64 = 10 * 1_000_000;
+/// A flat slot with no orders and no fill for this long can be closed by anyone, whatever
+/// it holds (refunded to the owner), so parking $10.01 in each seat doesn't hold them.
+pub const SEAT_IDLE_SECS: i64 = 7 * 86_400;
+/// Liquidation closes just enough to bring the account back to initial margin, unless
+/// what would remain is worth less than this; then it closes everything.
+pub const LIQ_MIN_REMAINING_MICRO: i128 = 50 * 1_000_000;
+/// Risk parameter changes wait this long before anyone can apply them (lowering the
+/// position / open-interest caps is immediate).
+pub const RISK_TIMELOCK_SECS: i64 = 86_400;
 /// Orders must be within ± 50% of the index EMA (fat-finger guard).
 pub const ORDER_BAND_BPS: i128 = 5_000;
 /// The index is stale (perp goes reduce-only) when not updated for this long.

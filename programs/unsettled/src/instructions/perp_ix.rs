@@ -1,12 +1,13 @@
 //! Thin instruction wrappers around the `perp` engine.
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use bytemuck::Zeroable;
 
 use crate::{
     constants::*,
     error::ErrorCode,
     perp::{OrderSide, RiskCtx},
-    state::{Config, FearIndex, Perp, Trader},
+    state::{Config, FearIndex, PendingRisk, Perp, Trader},
 };
 
 fn risk_ctx(index: &FearIndex) -> Result<RiskCtx> {
@@ -55,6 +56,43 @@ impl RiskParams {
         p.max_position = self.max_position;
         p.max_open_interest = self.max_open_interest;
     }
+
+    fn queue(&self, effective_ts: i64) -> PendingRisk {
+        PendingRisk {
+            max_position: self.max_position,
+            max_open_interest: self.max_open_interest,
+            effective_ts,
+            im_bps: self.im_bps,
+            mm_bps: self.mm_bps,
+            taker_fee_bps: self.taker_fee_bps,
+            liq_fee_bps: self.liq_fee_bps,
+            oi_depth_bps: self.oi_depth_bps,
+            active: 1,
+        }
+    }
+
+    fn from_pending(q: &PendingRisk) -> Self {
+        RiskParams {
+            im_bps: q.im_bps,
+            mm_bps: q.mm_bps,
+            taker_fee_bps: q.taker_fee_bps,
+            liq_fee_bps: q.liq_fee_bps,
+            oi_depth_bps: q.oi_depth_bps,
+            max_position: q.max_position,
+            max_open_interest: q.max_open_interest,
+        }
+    }
+
+    /// True when the only change is lowering (or keeping) the position / OI caps.
+    fn only_lowers_caps(&self, p: &Perp) -> bool {
+        self.im_bps == p.im_bps
+            && self.mm_bps == p.mm_bps
+            && self.taker_fee_bps == p.taker_fee_bps
+            && self.liq_fee_bps == p.liq_fee_bps
+            && self.oi_depth_bps == p.oi_depth_bps
+            && self.max_position <= p.max_position
+            && self.max_open_interest <= p.max_open_interest
+    }
 }
 
 // ------------------------------------------------------------ init_perp ----
@@ -102,11 +140,44 @@ pub struct SetRiskParams<'info> {
     pub perp: AccountLoader<'info, Perp>,
 }
 
+/// Admin queues new risk params; anyone applies them after `RISK_TIMELOCK_SECS`
+/// (`apply_risk_params`), so traders see a margin or fee change a day before it bites.
+/// Lowering only the position / OI caps applies at once (it can't hurt open positions:
+/// orders that shrink an over-cap position stay allowed). Every call replaces the queue;
+/// sending the current values cancels it.
 pub fn handle_set_risk_params(ctx: Context<SetRiskParams>, params: RiskParams) -> Result<()> {
     params.validate()?;
+    let now = Clock::get()?.unix_timestamp;
     let mut p = ctx.accounts.perp.load_mut()?;
     require_keys_eq!(p.admin, ctx.accounts.admin.key(), ErrorCode::Unauthorized);
+    if params.only_lowers_caps(&p) {
+        params.apply(&mut p);
+        p.pending_risk = PendingRisk::zeroed();
+        msg!("risk caps set now; queue cleared");
+    } else {
+        p.pending_risk = params.queue(now + RISK_TIMELOCK_SECS);
+        msg!("risk params queued until {}", now + RISK_TIMELOCK_SECS);
+    }
+    Ok(())
+}
+
+#[derive(Accounts)]
+pub struct ApplyRiskParams<'info> {
+    #[account(mut, seeds = [PERP_SEED], bump)]
+    pub perp: AccountLoader<'info, Perp>,
+}
+
+/// Permissionless: applies the queued risk params once the timelock has passed.
+pub fn handle_apply_risk_params(ctx: Context<ApplyRiskParams>) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let mut p = ctx.accounts.perp.load_mut()?;
+    let q = p.pending_risk;
+    require!(q.active == 1 && now >= q.effective_ts, ErrorCode::RiskChangeNotReady);
+    let params = RiskParams::from_pending(&q);
+    params.validate()?;
     params.apply(&mut p);
+    p.pending_risk = PendingRisk::zeroed();
+    msg!("risk params applied");
     Ok(())
 }
 
@@ -168,7 +239,7 @@ pub fn handle_register_trader(ctx: Context<RegisterTrader>) -> Result<u16> {
     require!(!p.traders.iter().any(|t| t.owner == owner), ErrorCode::AccountMismatch);
     let slot = p.traders.iter().position(|t| t.owner == Pubkey::default()).ok_or(ErrorCode::BookFullOfTraders)?;
     let cum = p.cum_funding;
-    p.traders[slot] = Trader { owner, collateral: 0, position: 0, quote: 0, funding_snapshot: cum, open_bids: 0, open_asks: 0, tp_bps: 0, sl_bps: 0 };
+    p.traders[slot] = Trader { owner, funding_snapshot: cum, last_active_ts: Clock::get()?.unix_timestamp, ..Trader::zeroed() };
     p.trader_count += 1;
     msg!("trader slot {}", slot);
     Ok(slot as u16)
@@ -177,8 +248,9 @@ pub fn handle_register_trader(ctx: Context<RegisterTrader>) -> Result<u16> {
 // ---------------------------------------------------------- close_trader ----
 
 /// Frees a trader slot. The owner can always close their own flat slot; anyone
-/// can close a flat slot holding at most `SEAT_DUST_MICRO`, so the 48 seats can't
-/// be squatted by empty registrations. Any balance goes back to the owner.
+/// can close a flat slot with no orders that holds at most `SEAT_DUST_MICRO` or
+/// hasn't had a fill in `SEAT_IDLE_SECS`, so the 48 seats can't be squatted.
+/// Any balance goes back to the owner.
 #[derive(Accounts)]
 pub struct CloseTrader<'info> {
     pub caller: Signer<'info>,
@@ -200,9 +272,10 @@ pub fn handle_close_trader(ctx: Context<CloseTrader>, slot: u16) -> Result<()> {
         require!(t.position == 0 && t.open_bids == 0 && t.open_asks == 0 && t.quote == 0, ErrorCode::SeatInUse);
         require!(t.collateral >= 0, ErrorCode::SeatInUse);
         if ctx.accounts.caller.key() != t.owner {
-            require!(t.collateral <= SEAT_DUST_MICRO, ErrorCode::SeatInUse);
+            let idle = Clock::get()?.unix_timestamp - t.last_active_ts >= SEAT_IDLE_SECS;
+            require!(t.collateral <= SEAT_DUST_MICRO || idle, ErrorCode::SeatInUse);
         }
-        p.traders[slot as usize] = Trader { owner: Pubkey::default(), collateral: 0, position: 0, quote: 0, funding_snapshot: 0, open_bids: 0, open_asks: 0, tp_bps: 0, sl_bps: 0 };
+        p.traders[slot as usize] = Trader::zeroed();
         p.trader_count -= 1;
         (t.collateral as u64, p.bump)
     };

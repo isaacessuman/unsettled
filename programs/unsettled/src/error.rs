@@ -80,8 +80,12 @@ pub enum ErrorCode {
     NoLiquidity,
     #[msg("The vault holds less than it owes; fees stay put until it is whole")]
     VaultShort,
-    #[msg("This seat has a position, orders or more than $10; only its owner can close it")]
+    #[msg("This seat is in use (position, orders, or over $10 with a fill in the last 7 days); only its owner can close it")]
     SeatInUse,
     #[msg("Limit orders that don't fill right away need at least 100 contracts")]
     OrderTooSmall,
+    #[msg("No queued risk change is ready to apply yet")]
+    RiskChangeNotReady,
+    #[msg("Only the program's upgrade authority can initialize the config")]
+    NotUpgradeAuthority,
 }

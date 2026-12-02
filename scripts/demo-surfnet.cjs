@@ -22,6 +22,7 @@ const anchor = require("@anchor-lang/core");
 const { PmAmmClient } = require("@pm-amm/sdk");
 const { getOrCreateAssociatedTokenAccount, getAssociatedTokenAddressSync } = require("@solana/spl-token");
 const { Connection, Keypair, PublicKey, SystemProgram, ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction } = require("@solana/web3.js");
+const { settleWithHermes } = require("./hermes-settle.cjs");
 
 const RPC = process.env.RPC || "http://127.0.0.1:8899";
 const TICK = Number(process.env.TICK || 15);
@@ -32,6 +33,10 @@ const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 const TOKEN = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const RENT = new PublicKey("SysvarRent111111111111111111111111111111111");
 const PYTH_SOL_USD = new PublicKey("7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE");
+const UPGRADEABLE_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+// "hermes": post the exact expiry price from Hermes (mainnet). "push": the push feed account,
+// which on the fork carries the keeper's simulated price (accepted up to 60 s after expiry).
+const SETTLE = process.env.SETTLE || (/127\.0\.0\.1|localhost/.test(process.env.RPC || "http://127.0.0.1") ? "push" : "hermes");
 const YEAR = 365 * 86400;
 const LP_PER_STRIKE = 1000;
 
@@ -168,9 +173,20 @@ async function main() {
     return ladder;
   };
 
-  /** Settles every created, unresolved strike of an expired ladder from the (forked) Pyth account. */
+  /** Settles every created, unresolved strike of an expired ladder (see SETTLE). */
   const resolveLadder = async (l) => {
     const lad = await program.account.ladder.fetch(l);
+    if (SETTLE === "hermes" && !lad.settled) {
+      try {
+        const cfg = await program.account.config.fetch(config);
+        const t = await settleWithHermes({ connection, kp, program, ladderAccount: l, ladder: lad, feedId: cfg.priceFeedId, config, wallet, pmAmm: PM_AMM });
+        console.log(`ladder ${l.toBase58().slice(0, 6)} settled from Hermes at publish time ${t} (expiry ${lad.expiryTs})`);
+        return;
+      } catch (e) {
+        // Fall back to the push feed (accepted up to 60 s after expiry) so a ladder never waits on Hermes.
+        console.warn("Hermes settle failed, trying the push feed:", e.message.slice(0, 160));
+      }
+    }
     for (let i = 0; i < lad.strikeCount; i++) {
       if (!(lad.createdMask & (1 << i)) || lad.resolvedMask & (1 << i)) continue;
       await program.methods.resolveLadderMarket(i)
@@ -191,7 +207,10 @@ async function main() {
   if (!args.has("--keep-only")) {
     if (!(await connection.getAccountInfo(config))) {
       await program.methods.initializeConfig([...pythAcc.data.subarray(41, 73)])
-        .accountsPartial({ admin: kp.publicKey, config, index, wallet, collateralMint: USDC, systemProgram: SystemProgram.programId })
+        .accountsPartial({
+          admin: kp.publicKey, config, index, wallet, collateralMint: USDC, program: programId,
+          programData: pda([programId.toBuffer()], UPGRADEABLE_LOADER), systemProgram: SystemProgram.programId,
+        })
         .rpc();
     }
     await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: wallet, lamports: 1 * LAMPORTS_PER_SOL })));
@@ -307,7 +326,12 @@ async function main() {
         const lad = await program.account.ladder.fetch(l);
         const t = await now();
         const open = lad.createdMask & ~lad.resolvedMask;
-        if (open && t > lad.expiryTs.toNumber() + 60 && t < lad.expiryTs.toNumber() + 110) {
+        const since = t - lad.expiryTs.toNumber();
+        // Push feed: the program accepts its price up to 60 s after expiry; leave the first 15 s to
+        // anyone pressing Resolve in the app. Hermes: the exact expiry price can be posted any time.
+        // After FALLBACK_AFTER_SECS (24 h) any post-expiry price is accepted, so a missed ladder still settles.
+        const due = (SETTLE === "hermes" ? since >= 5 : since >= 15 && since <= 55) || since >= 86_400;
+        if (open && due) {
           await resolveLadder(l).then(() => console.log(`settled ladder ${l.toBase58().slice(0, 6)} from Pyth`)).catch((e) => console.error("resolve:", e.message));
         }
       }

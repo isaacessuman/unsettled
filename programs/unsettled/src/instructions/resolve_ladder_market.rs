@@ -11,9 +11,11 @@ use crate::{
 /// Permissionless: anyone can settle a ladder strike with a Pyth price.
 ///
 /// The first successful call fixes the ladder's settlement price from a fully
-/// verified SOL/USD update published in [expiry, expiry + RESOLVE_WINDOW_SECS]. If nobody
-/// settles within an hour, any update published after expiry is accepted so
-/// the ladder cannot get stuck. Every later strike reuses the stored price.
+/// verified SOL/USD update: a Hermes update posted to the Pyth receiver must be
+/// from [expiry, expiry + POSTED_WINDOW_SECS] (Hermes serves any past second, so this
+/// works at any time); the push feed account, which only holds the latest price, may be
+/// up to RESOLVE_WINDOW_SECS late. After FALLBACK_AFTER_SECS any update published after
+/// expiry is accepted so the ladder cannot get stuck. Every later strike reuses the price.
 #[derive(Accounts)]
 pub struct ResolveLadderMarket<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
@@ -46,11 +48,10 @@ pub fn handle_resolve_ladder_market(ctx: Context<ResolveLadderMarket>, strike_in
     if !ladder.settled {
         let p = pyth::read_price_update(&ctx.accounts.price_update.to_account_info())?;
         require!(p.feed_id == ctx.accounts.config.price_feed_id, ErrorCode::WrongPriceFeed);
-        let latest_ok = if now >= ladder.expiry_ts + FALLBACK_AFTER_SECS {
-            now
-        } else {
-            ladder.expiry_ts + RESOLVE_WINDOW_SECS
-        };
+        let feed = ctx.accounts.config.price_feed_id;
+        let push = Pubkey::find_program_address(&[&0u16.to_le_bytes(), &feed], &PYTH_PUSH_ORACLE_ID).0;
+        let window = if ctx.accounts.price_update.key() == push { RESOLVE_WINDOW_SECS } else { POSTED_WINDOW_SECS };
+        let latest_ok = if now >= ladder.expiry_ts + FALLBACK_AFTER_SECS { now } else { ladder.expiry_ts + window };
         require!(
             p.publish_time >= ladder.expiry_ts && p.publish_time <= latest_ok,
             ErrorCode::PriceOutsideWindow

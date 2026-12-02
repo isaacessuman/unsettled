@@ -12,6 +12,7 @@
 //! Risk is always measured at the FEAR30 **EMA** (15-min half-life), never the
 //! raw reading, so a short burst of ladder buying cannot trigger liquidations.
 use anchor_lang::prelude::*;
+use bytemuck::Zeroable;
 
 use crate::{
     constants::*,
@@ -250,6 +251,7 @@ impl Perp {
         self.settle_funding(s);
 
         let pos_before = self.traders[s].position as i128;
+        let worst_before = Self::worst_position(&self.traders[s]);
         if risk.stale {
             // Oracle-free exit: closing is always possible, opening is not.
             let reduces = match side {
@@ -286,6 +288,7 @@ impl Perp {
             let px = maker.price_bps as i128;
             let m = maker.trader as usize;
             self.settle_funding(m);
+            self.traders[m].last_active_ts = risk.now;
             self.apply_trade(s, sign * fill as i128, px)?;
             self.apply_trade(m, -sign * fill as i128, px)?;
             let book_order = match maker_side {
@@ -311,6 +314,9 @@ impl Perp {
             out.filled += fill;
         }
 
+        if out.filled > 0 {
+            self.traders[s].last_active_ts = risk.now;
+        }
         if fee_total > 0 {
             let t = &mut self.traders[s];
             t.collateral = to_i64(t.collateral as i128 - fee_total)?;
@@ -341,9 +347,20 @@ impl Perp {
         }
 
         if !risk.stale {
+            let ix = risk.index_bps;
             let t = &self.traders[s];
-            require!(Self::worst_position(t) <= self.max_position as i128, ErrorCode::PositionTooLarge);
-            require!(self.equity(s, risk.index_bps) >= self.initial_margin(s, risk.index_bps), ErrorCode::InsufficientMargin);
+            let worst = Self::worst_position(t);
+            let pos_after = t.position as i128;
+            // Over the cap is fine only if this order shrinks the worst case (e.g. after the cap was lowered).
+            require!(worst <= self.max_position as i128 || worst < worst_before, ErrorCode::PositionTooLarge);
+            // An order that only shrinks the position (no flip, no extra worst-case exposure)
+            // needs non-negative equity, not initial margin, so an account near maintenance
+            // can still cut its risk instead of waiting to be liquidated.
+            let reducing = worst <= worst_before
+                && pos_after.abs() < pos_before.abs()
+                && (pos_after == 0 || (pos_after > 0) == (pos_before > 0));
+            let need = if reducing { self.open_order_loss(s, ix) } else { self.initial_margin(s, ix) };
+            require!(self.equity(s, ix) >= need, ErrorCode::InsufficientMargin);
             if self.open_interest > oi_before {
                 let cap = oi_cap(risk.depth_micro, risk.index_bps, self.oi_depth_bps, self.max_open_interest);
                 require!(self.open_interest <= cap, ErrorCode::OpenInterestCap);
@@ -417,9 +434,11 @@ impl Perp {
         }
     }
 
-    /// Takeover liquidation: the liquidator assumes the whole position at the
-    /// index EMA and earns half the liquidation fee; the other half goes to
-    /// insurance. A negative balance is covered by insurance, then bad debt.
+    /// Takeover liquidation at the index EMA. The liquidator takes just enough of the
+    /// position to bring the account back to initial margin (all of it if what would
+    /// remain is under `LIQ_MIN_REMAINING_MICRO` or no partial amount suffices) and earns
+    /// half the liquidation fee on that part; the other half goes to insurance. A negative
+    /// balance left after a full takeover is covered by insurance, then bad debt.
     pub fn liquidate(&mut self, target: u16, liquidator: u16, risk: &RiskCtx) -> Result<LiqResult> {
         require!(!risk.stale, ErrorCode::IndexStale);
         require!(target != liquidator, ErrorCode::InvalidTraderSlot);
@@ -442,21 +461,50 @@ impl Perp {
             let bad = deficit - insurance_used;
             self.bad_debt += bad;
             // The seat is freed too: its owner doesn't keep a seat whose debt others paid.
-            self.traders[ti] = Trader { owner: Pubkey::default(), collateral: 0, position: 0, quote: 0, funding_snapshot: 0, open_bids: 0, open_asks: 0, tp_bps: 0, sl_bps: 0 };
+            self.traders[ti] = Trader::zeroed();
             self.trader_count = self.trader_count.saturating_sub(1);
             return Ok(LiqResult { contracts: 0, fee: 0, insurance_used, bad_debt: bad });
         }
         require!(self.equity(ti, risk.index_bps) < self.maintenance_margin(ti, risk.index_bps), ErrorCode::NotLiquidatable);
 
         self.cancel_all(target);
-        self.apply_trade(ti, -pos, risk.index_bps)?;
-        self.apply_trade(li, pos, risk.index_bps)?;
+        let ix = risk.index_bps;
+        let size = pos.abs();
+        let (liq_bps, im_bps) = (self.liq_fee_bps as i128, self.im_bps as i128);
+        let fee_for = |q: i128| ceil_div(notional(q, ix) * liq_bps, BPS);
+        let im_for = |q: i128| ceil_div(notional(q, ix) * im_bps, BPS);
+        // Trading at the index doesn't change equity, only the fee does; IM shrinks with
+        // the position. Since liq_fee < mm < im, the condition is monotonic in q.
+        let eq = self.equity(ti, ix);
+        let restores = |q: i128| eq - fee_for(q) >= im_for(size - q);
+        let mut q = size;
+        if eq > 0 && restores(size) {
+            let (mut lo, mut hi) = (1i128, size);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if restores(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            if notional(size - lo, ix) >= LIQ_MIN_REMAINING_MICRO {
+                q = lo;
+            }
+        }
+        let signed = pos.signum() * q;
+        self.apply_trade(ti, -signed, ix)?;
+        self.apply_trade(li, signed, ix)?;
+        self.traders[ti].last_active_ts = risk.now;
+        self.traders[li].last_active_ts = risk.now;
+        let full = q == size;
 
         // The account pays the fee from what it still has. The liquidator always earns half
         // the full fee (from insurance if the account is short), so underwater accounts still
         // get liquidated before they sink further.
-        let full_fee = ceil_div(notional(pos.abs(), risk.index_bps) * self.liq_fee_bps as i128, BPS);
-        let fee = full_fee.min((self.traders[ti].collateral as i128).max(0));
+        let full_fee = fee_for(q);
+        let can_pay = if full { self.traders[ti].collateral as i128 } else { self.equity(ti, ix) };
+        let fee = full_fee.min(can_pay.max(0));
         self.traders[ti].collateral = to_i64(self.traders[ti].collateral as i128 - fee)?;
         self.insurance = to_i64(self.insurance as i128 + fee)?;
         let to_liquidator = (full_fee / 2).min((self.insurance as i128).max(0));
@@ -466,7 +514,7 @@ impl Perp {
         let mut insurance_used = 0i64;
         let mut bad = 0i64;
         let c = self.traders[ti].collateral;
-        if c < 0 {
+        if full && c < 0 {
             let deficit = -c;
             insurance_used = deficit.min(self.insurance.max(0));
             self.insurance -= insurance_used;
@@ -478,7 +526,7 @@ impl Perp {
         let l = &self.traders[li];
         require!(Self::worst_position(l) <= self.max_position as i128, ErrorCode::PositionTooLarge);
         require!(self.equity(li, risk.index_bps) >= self.initial_margin(li, risk.index_bps), ErrorCode::InsufficientMargin);
-        Ok(LiqResult { contracts: pos as i64, fee: fee as i64, insurance_used, bad_debt: bad })
+        Ok(LiqResult { contracts: signed as i64, fee: fee as i64, insurance_used, bad_debt: bad })
     }
 
     /// Everything the vault owes: trader balances (with open-trade quote and
@@ -715,6 +763,51 @@ mod tests {
         assert!(out.bad_debt > 0);
         assert_eq!(p.insurance, 0);
         check_invariants(&p, 1_200_000_000 + 1_000_000);
+    }
+
+    #[test]
+    fn partial_liquidation_restores_initial_margin() {
+        let mut p = perp(3);
+        p.taker_fee_bps = 0;
+        p.max_position = 2_000;
+        p.traders[0].collateral = 300_000_000;
+        p.traders[1].collateral = 1_000_000_000;
+        p.traders[2].collateral = 1_000_000_000;
+        tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 1_000, false, &risk(1))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 1_000, true, &risk(1))).unwrap();
+        // EMA 60%: equity $100 < MM $120 on $600 notional.
+        let r = RiskCtx { index_bps: 6_000, ..risk(1) };
+        assert!(p.equity(0, 6_000) < p.maintenance_margin(0, 6_000));
+        let out = tx(&mut p, |p| p.liquidate(0, 2, &r)).unwrap();
+        // Just enough is taken to restore IM: 100 − 0.006q ≥ 0.20004(1000 − q) → q = 516.
+        assert_eq!(out.contracts, 516);
+        assert_eq!((p.traders[0].position, p.traders[2].position), (484, 516));
+        assert!(p.equity(0, 6_000) >= p.initial_margin(0, 6_000));
+        assert_eq!(out.bad_debt, 0);
+        assert_eq!(tx(&mut p, |p| p.liquidate(0, 2, &r)).unwrap_err(), ErrorCode::NotLiquidatable.into());
+        check_invariants(&p, 2_300_000_000);
+    }
+
+    #[test]
+    fn reducing_orders_need_only_non_negative_equity() {
+        let mut p = perp(3);
+        p.taker_fee_bps = 0;
+        p.traders[1].collateral = 1_000_000_000;
+        p.traders[2].collateral = 1_000_000_000;
+        tx(&mut p, |p| p.place_order(1, OrderSide::Ask, 8_000, 300, false, &risk(1))).unwrap();
+        tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 8_000, 300, true, &risk(1))).unwrap();
+        // EMA 68%: equity $64, IM $68.02, MM $40.80: below IM but not liquidatable.
+        let r = RiskCtx { index_bps: 6_800, ..risk(2) };
+        assert!(p.equity(0, 6_800) < p.initial_margin(0, 6_800));
+        tx(&mut p, |p| p.place_order(2, OrderSide::Ask, 6_800, 200, false, &r)).unwrap();
+        assert_eq!(tx(&mut p, |p| p.place_order(0, OrderSide::Bid, 6_800, 10, true, &r)).unwrap_err(), ErrorCode::InsufficientMargin.into());
+        p.cancel_all(2);
+        tx(&mut p, |p| p.place_order(1, OrderSide::Bid, 6_800, 200, false, &r)).unwrap();
+        // Selling 10 still leaves it under IM ($65.75 > $64), but it cuts risk, so it's allowed.
+        tx(&mut p, |p| p.place_order(0, OrderSide::Ask, 6_800, 10, true, &r)).unwrap();
+        assert_eq!(p.traders[0].position, 290);
+        assert!(p.equity(0, 6_800) < p.initial_margin(0, 6_800));
+        check_invariants(&p, 2_100_000_000);
     }
 
     #[test]

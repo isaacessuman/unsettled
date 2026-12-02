@@ -36,7 +36,7 @@ export function equity(p: PerpState, t: TraderState, indexBps: number) {
   return t.collateral + t.quote + notional(t.position, indexBps) - pendingFunding(p, t);
 }
 
-function openOrderLoss(p: PerpState, slot: number, indexBps: number) {
+export function openOrderLoss(p: PerpState, slot: number, indexBps: number) {
   let loss = 0;
   for (const o of p.bids) if (o.trader === slot && o.priceBps > indexBps) loss += notional(o.qty, o.priceBps - indexBps);
   for (const o of p.asks) if (o.trader === slot && o.priceBps < indexBps) loss += notional(o.qty, indexBps - o.priceBps);

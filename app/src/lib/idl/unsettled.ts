@@ -14,6 +14,39 @@ export type Unsettled = {
   },
   "instructions": [
     {
+      "name": "applyRiskParams",
+      "discriminator": [
+        128,
+        224,
+        149,
+        118,
+        237,
+        66,
+        179,
+        240
+      ],
+      "accounts": [
+        {
+          "name": "perp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "cancelOrder",
       "docs": [
         "`order_id = 0` cancels all of the trader's orders."
@@ -761,6 +794,21 @@ export type Unsettled = {
         },
         {
           "name": "collateralMint"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "This program, so the config can only be created by its upgrade authority",
+            "(nobody can front-run the deploy and become admin)."
+          ],
+          "address": "9oLrCa8tzE6pM56MH28ap98u3EMN19niPGGULgHYnwxf"
+        },
+        {
+          "name": "programData",
+          "docs": [
+            "The program's ProgramData account (required when the program is upgradeable)."
+          ],
+          "optional": true
         },
         {
           "name": "systemProgram",
@@ -1730,12 +1778,22 @@ export type Unsettled = {
     {
       "code": 6039,
       "name": "seatInUse",
-      "msg": "This seat has a position, orders or more than $10; only its owner can close it"
+      "msg": "This seat is in use (position, orders, or over $10 with a fill in the last 7 days); only its owner can close it"
     },
     {
       "code": 6040,
       "name": "orderTooSmall",
       "msg": "Limit orders that don't fill right away need at least 100 contracts"
+    },
+    {
+      "code": 6041,
+      "name": "riskChangeNotReady",
+      "msg": "No queued risk change is ready to apply yet"
+    },
+    {
+      "code": 6042,
+      "name": "notUpgradeAuthority",
+      "msg": "Only the program's upgrade authority can initialize the config"
     }
   ],
   "types": [
@@ -1997,6 +2055,60 @@ export type Unsettled = {
       }
     },
     {
+      "name": "pendingRisk",
+      "docs": [
+        "A queued `set_risk_params` change, applicable by anyone once `effective_ts` passes."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "maxPosition",
+            "type": "u64"
+          },
+          {
+            "name": "maxOpenInterest",
+            "type": "u64"
+          },
+          {
+            "name": "effectiveTs",
+            "type": "i64"
+          },
+          {
+            "name": "imBps",
+            "type": "u32"
+          },
+          {
+            "name": "mmBps",
+            "type": "u32"
+          },
+          {
+            "name": "takerFeeBps",
+            "type": "u32"
+          },
+          {
+            "name": "liqFeeBps",
+            "type": "u32"
+          },
+          {
+            "name": "oiDepthBps",
+            "type": "u32"
+          },
+          {
+            "name": "active",
+            "docs": [
+              "1 when a change is queued."
+            ],
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
       "name": "perp",
       "docs": [
         "The FEAR30 perpetual: risk params, all trader slots and the order book in",
@@ -2131,6 +2243,14 @@ export type Unsettled = {
                 "u8",
                 4
               ]
+            }
+          },
+          {
+            "name": "pendingRisk",
+            "type": {
+              "defined": {
+                "name": "pendingRisk"
+              }
             }
           },
           {
@@ -2278,6 +2398,13 @@ export type Unsettled = {
               "Stop-loss level on the FEAR30 EMA (bps); 0 = off."
             ],
             "type": "u32"
+          },
+          {
+            "name": "lastActiveTs",
+            "docs": [
+              "Registration or last fill (unix seconds). Flat seats idle for `SEAT_IDLE_SECS` can be freed."
+            ],
+            "type": "i64"
           }
         ]
       }

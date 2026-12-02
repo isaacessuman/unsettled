@@ -82,6 +82,7 @@ export function HedgeFlow() {
       openAsks: 0,
       tpBps: 0,
       slBps: 0,
+      lastActiveTs: 0,
     };
     const liq = liquidationBps(perp, after);
     return { plan, buy: contracts, held, capped, fillable, avgBps, limit, feeMicro, needDeposit: contracts ? needDeposit : 0, liq, c: concentration(rangePct) };

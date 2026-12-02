@@ -66,7 +66,9 @@ async function main() {
   const wallet = pda([Buffer.from("wallet")]);
   if (!(await connection.getAccountInfo(config))) {
     await program.methods.initializeConfig([...pythAcc.data.subarray(41, 73)])
-      .accountsPartial({ admin: kp.publicKey, config, index, wallet, collateralMint: USDC, systemProgram: SystemProgram.programId })
+      .accountsPartial({ admin: kp.publicKey, config, index, wallet, collateralMint: USDC, program: programId,
+        programData: PublicKey.findProgramAddressSync([programId.toBuffer()], new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111"))[0],
+        systemProgram: SystemProgram.programId })
       .rpc();
   }
   await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: wallet, lamports: 1 * LAMPORTS_PER_SOL })));
