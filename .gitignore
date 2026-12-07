@@ -9,3 +9,6 @@ test-ledger
 .env
 .env.*
 *.keypair.json
+
+# Local Netlify folder
+.netlify

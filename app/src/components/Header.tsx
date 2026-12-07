@@ -27,16 +27,16 @@ export function Header() {
   const term = path === "/trade";
   const link = (active: boolean) =>
     term
-      ? `relative px-3 py-2 font-mono text-[12px] uppercase tracking-[0.08em] transition ${active ? "text-bone" : "text-muted hover:text-bone"}`
-      : `relative px-3 py-2 text-[15px] transition ${active ? "text-signal" : "text-bone/75 hover:text-bone"}`;
+      ? `relative whitespace-nowrap px-3 py-2 font-mono text-[12px] uppercase tracking-[0.08em] transition ${active ? "text-bone" : "text-muted hover:text-bone"}`
+      : `relative whitespace-nowrap px-3 py-2 text-[15px] transition ${active ? "text-signal" : "text-bone/75 hover:text-bone"}`;
   return (
     <header className={`sticky top-0 z-40 border-b border-graphite/70 ${term ? "bg-ink" : "bg-ink/70 backdrop-blur-xl"}`}>
       <div className={`mx-auto flex items-center gap-4 px-4 sm:px-6 ${term ? "h-14 max-w-none" : "h-16 max-w-[1400px]"}`}>
         <Link href="/" aria-label="Unsettled home">
           <Wordmark />
         </Link>
-        <span className="ml-3 hidden h-6 w-px bg-graphite md:block" />
-        <nav className="ml-1 hidden items-center md:flex">
+        <span className="ml-3 hidden h-6 w-px bg-graphite lg:block" />
+        <nav className="ml-1 hidden items-center lg:flex">
           {NAV.map((n) => {
             const active = path === n.href;
             return (
@@ -47,9 +47,9 @@ export function Header() {
             );
           })}
         </nav>
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex shrink-0 items-center gap-3">
           <div
-            className={`hidden items-center gap-2 rounded-full border px-3 py-1.5 sm:flex ${error ? "border-alert/40" : "border-signal/30 bg-signal/[0.04]"}`}
+            className={`hidden items-center gap-2 rounded-full border px-3 py-1.5 sm:flex lg:hidden xl:flex ${error ? "border-alert/40" : "border-signal/30 bg-signal/[0.04]"}`}
             title={error ?? (IS_LOCAL ? "Running on a Solana mainnet fork" : IS_DEVNET ? "Solana devnet: test funds only" : "Solana mainnet")}
           >
             <span className={`size-1.5 rounded-full ${error ? "bg-alert" : snap?.stale ? "bg-muted" : "bg-signal shadow-[0_0_8px_var(--color-signal)]"}`} />
@@ -60,7 +60,7 @@ export function Header() {
           <WalletButton />
         </div>
       </div>
-      <nav className="flex gap-1 overflow-x-auto border-t border-graphite/60 px-3 py-1.5 md:hidden">
+      <nav className="flex gap-1 overflow-x-auto border-t border-graphite/60 px-3 py-1.5 lg:hidden">
         {NAV.map((n) => (
           <Link key={n.href} href={n.href} className={`shrink-0 rounded-lg px-3 py-1 text-sm ${path === n.href ? "bg-raise text-signal" : "text-muted"}`}>
             {n.label}
@@ -97,12 +97,12 @@ function WalletButton() {
     <div className="relative" ref={ref}>
       <button
         onClick={() => setMenu((m) => !m)}
-        className="flex items-center gap-2 rounded-full border border-graphite bg-panel/80 px-3.5 py-1.5 text-sm hover:border-bone/30"
+        className="flex items-center gap-2 whitespace-nowrap rounded-full border border-graphite bg-panel/80 px-3.5 py-1.5 text-sm hover:border-bone/30"
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {wallet && <img src={wallet.adapter.icon} alt="" className="size-4 rounded" />}
         <span className="num">{shortKey(publicKey.toBase58())}</span>
-        {usdc !== null && <span className="num hidden text-muted sm:inline">{fmtMicro(usdc, 0)}</span>}
+        {usdc !== null && <span className="num hidden text-muted sm:inline lg:hidden xl:inline">{fmtMicro(usdc, 0)}</span>}
       </button>
       {menu && (
         <div className="absolute right-0 mt-2 w-56 rounded-xl border border-graphite bg-panel p-1.5 shadow-2xl">
