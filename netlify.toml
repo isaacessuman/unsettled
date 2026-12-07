@@ -5,7 +5,12 @@
 [build]
   base = "app"
   command = "pnpm build"
-  publish = ".next"
+  publish = "app/.next"
 
 [build.environment]
   NODE_VERSION = "22"
+
+# Next.js runtime (API routes, server rendering). Netlify adds it automatically for Git builds;
+# declaring it makes CLI deploys (`netlify deploy --build`) use it too.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
