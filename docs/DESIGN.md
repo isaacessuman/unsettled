@@ -146,7 +146,7 @@ The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range consta
 ## 11. Submission checklist
 
 - [ ] Public GitHub repo (MIT), crediting pm-AMM, Pyth, Anchor/Pinocchio (LICENSE + credits in README done; flip repo to public)
-- [ ] Live mainnet demo URL
+- [x] Live demo URL: https://unsettled-fear30.netlify.app (devnet; main track only, so devnet replaces mainnet)
 - [ ] Add the live domain to Turnkey's allowed origins (dashboard → Authentication → Auth Proxy), or email/passkey login fails there
 - [ ] Pitch video ≤ 3 min; technical video ≤ 5 min
 - [ ] Sponsor track: Best use of the pm-AMM by PREDICT; credit OrbitFlare
@@ -557,3 +557,21 @@ shown in the market bar then cancelled.
   depth checks), and funding uses the instantaneous book mid as its mark.
 
 Tests: 29 unit + 11 ladder (2 ignored probes) + 6 perp = 46.
+
+## Build log: devnet launch (Dec 6)
+
+Main track only, so the live demo runs on devnet instead of mainnet. Everything needed exists there:
+the PREDICT pm-AMM (same program ID), Metaplex, the Pyth receiver and a live, fully verified SOL/USD push
+feed (updates every few seconds). The program reads its collateral mint and Pyth feed from config, so no
+program changes were needed.
+
+- Collateral is our own test USDC mint; its authority is a 1-of-2 SPL multisig (admin + a faucet key), so
+  the hosted faucet can mint test USDC without holding the program's admin key.
+- The keeper reads live Pyth and keeps each ladder pool priced at Volmex SVIV as SOL moves (secant-sized
+  swaps every few minutes); without it the pools would go stale as nobody else trades them on devnet.
+  FEAR30 on devnet therefore tracks SVIV by construction; the app says so.
+- Hosting: app on Netlify (`netlify.toml`), keeper on Railway (`scripts/Dockerfile.keeper`), secrets in each
+  platform's environment, never in the repo.
+- `scripts/journey-devnet.cjs`: 8/8 on devnet (seat, $100 deposit, long 200, close, withdraw, $5 of cover bought and sold back).
+- Chart history fix: new activity is paged back to the last seen transaction, so a hidden tab leaves no gap,
+  and older pages load until the start of the index.

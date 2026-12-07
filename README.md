@@ -9,6 +9,21 @@ settled by Pyth. Solana LPs are short volatility; one tap on **Hedge my LP** off
 Built for the Solana Foundation Perps & Prediction Markets hackathon (Dec 2026).
 Full design and build log: [docs/DESIGN.md](docs/DESIGN.md).
 
+**Live demo (Solana devnet, test funds only): https://unsettled-fear30.netlify.app**
+Connect a wallet (or sign in with email) and press **Get test USDC + SOL** in the wallet menu.
+
+| Devnet | Address |
+|---|---|
+| Unsettled program | `9oLrCa8tzE6pM56MH28ap98u3EMN19niPGGULgHYnwxf` |
+| PREDICT pm-AMM (same ID on devnet and mainnet) | `GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y` |
+| Pyth SOL/USD push feed (live on devnet) | `7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE` |
+| Test USDC (our mint; the faucet mints it) | `EZTq66PppnvqWzAggFMFzf4fWUQfjLubVWEeYDSJ1s2y` |
+
+On devnet SOL's price is real (Pyth), but nobody else trades our ladder pools, so the keeper
+keeps them priced at Volmex SVIV as SOL moves. That means FEAR30 on devnet tracks SVIV by
+construction; on mainnet it would come from real traders. Everything else (index math,
+settlement from Pyth, the perp, margin, liquidations, TP/SL, Crash cover) runs exactly as it would on mainnet.
+
 ## The problem
 
 1. **Solana LPs are short volatility and can't hedge it.** An AMM LP position behaves like a
@@ -122,8 +137,8 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 
 | | Status |
 |---|---|
-| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (43 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
-| Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof` | Real, running against a Surfpool mainnet fork |
+| Anchor program: ladder, index, resolver, perp, TP/SL, fee withdrawal | Real, tested (46 tests: unit, LiteSVM against mainnet pm-AMM bytecode, invariants) |
+| Web app: trade, Hedge my LP, FEAR30 chart vs Volmex SVIV, The Roll, `/proof`, Learn tutorial, arcade | Real; live on devnet (Netlify), keeper on Railway; also runs on a local Surfpool mainnet fork |
 | Crash cover: buy, sell and claim on our pm-AMM ladder markets, plus Big move and Range bundles | Real |
 | Crash cover as Blinks (`/actions.json`, `/api/actions/cover`) | Real; tested end to end on the fork. Unfurling on X needs the live domain registered with Dialect |
 | FEAR30 public feed (`unsettled::feed`, `/api/fear30`, [docs/FEED.md](docs/FEED.md)) | Real, tested |
@@ -132,7 +147,8 @@ Pyth receiver accounts, Anchor, Turnkey's wallet kit, wallet-adapter.
 | Email and passkey login (Turnkey embedded wallets), with add funds (address + QR), send USDC, key export | Real |
 | Card and bank on/off-ramp for email users ([docs/FUNDING.md](docs/FUNDING.md)) | Built; needs Coinbase/MoonPay enabled in Turnkey |
 | Protocol revenue: half of perp taker fees + pm-AMM creator fees, withdrawable by the admin (`withdraw_protocol_fees`, `sweep_fees`) and never from trader collateral or insurance | Real |
-| Mainnet deployment | Pending |
+| Devnet deployment | Live; `scripts/journey-devnet.cjs` passes 8/8 (seat, deposit, long, close, withdraw, cover buy/sell) |
+| Mainnet deployment | Not deployed (the program reads its collateral mint and Pyth feed from config, so mainnet is a config change) |
 
 ## Run it locally
 
@@ -145,6 +161,11 @@ solana program deploy -u localhost --program-id target/deploy/unsettled-keypair.
 KEYPAIR=/path/to/localnet-only.json node scripts/demo-surfnet.cjs   # seed ladders, FEAR30, perp + market maker, keep cranking
 cd app && pnpm install && pnpm dev                                   # http://localhost:3000
 ```
+
+**Devnet:** `NEXT_PUBLIC_CLUSTER=devnet NEXT_PUBLIC_USDC_MINT=<test mint>` (plus `NEXT_PUBLIC_RPC_URL`,
+and `FAUCET_SECRET` / `FAUCET_MINT_AUTHORITY` server-side for `/api/faucet`). The same keeper runs there with
+`RPC=<devnet rpc> USDC_MINT=<test mint> MINT_AUTHORITY=<multisig> KEYPAIR_JSON=... node scripts/demo-surfnet.cjs --keep-only`
+(see `scripts/Dockerfile.keeper`), and `node scripts/journey-devnet.cjs` checks a full user journey.
 
 On the fork the app offers a local demo wallet and a test-USDC faucet (Surfpool cheatcodes). On mainnet
 (`NEXT_PUBLIC_CLUSTER=mainnet`, `NEXT_PUBLIC_RPC_URL=...`) it uses Phantom, Solflare or Backpack via Wallet Standard.
