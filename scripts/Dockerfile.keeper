@@ -1,0 +1,11 @@
+# The Unsettled keeper as a long-running worker (Railway). Build from the repo root:
+#   docker build -f scripts/Dockerfile.keeper .
+# Settings come from the environment: RPC, USDC_MINT, MINT_AUTHORITY, KEYPAIR_JSON (secret), TICK.
+FROM node:22-slim
+WORKDIR /app
+RUN corepack enable
+COPY scripts/package.json scripts/pnpm-lock.yaml scripts/pnpm-workspace.yaml scripts/
+RUN cd scripts && pnpm install --frozen-lockfile --prod
+COPY scripts/*.cjs scripts/
+COPY app/src/lib/idl/unsettled.json app/src/lib/idl/unsettled.json
+CMD ["node", "scripts/demo-surfnet.cjs", "--keep-only"]
