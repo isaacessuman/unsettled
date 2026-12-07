@@ -147,9 +147,9 @@ The user enters LP value `V`, pool (SOL-USDC) and range width. Full-range consta
 
 - [ ] Public GitHub repo (MIT), crediting pm-AMM, Pyth, Anchor/Pinocchio (LICENSE + credits in README done; flip repo to public)
 - [x] Live demo URL: https://unsettled-fear30.netlify.app (devnet; main track only, so devnet replaces mainnet)
-- [ ] Add the live domain to Turnkey's allowed origins (dashboard → Authentication → Auth Proxy), or email/passkey login fails there
+- [x] Live domain added to Turnkey's allowed origins (email/passkey login works on the live site)
 - [ ] Pitch video ≤ 3 min; technical video ≤ 5 min
-- [ ] Sponsor track: Best use of the pm-AMM by PREDICT; credit OrbitFlare
+- [x] ~~Sponsor track~~: not entering; main track only (still credit Helius for the devnet RPC)
 - [ ] Teammates invited by username
 - [ ] Submitted before the deadline (aim for a day early); edits allowed until close
 
@@ -575,3 +575,10 @@ program changes were needed.
 - `scripts/journey-devnet.cjs`: 8/8 on devnet (seat, $100 deposit, long 200, close, withdraw, $5 of cover bought and sold back).
 - Chart history fix: new activity is paged back to the last seen transaction, so a hidden tab leaves no gap,
   and older pages load until the start of the index.
+
+Live end-to-end pass on the deployed site (Dec 6), signed in with an email wallet, no approval pop-ups:
+faucet, market long, TP/SL set and kept through a 50% close, resting limit placed and cancelled,
+market close, withdraw, Crash cover buy and sell, Big move and Range bundles (two legs, one approval),
+Hedge my LP open and close, arcade. All pages and public APIs return 200 with a clean console.
+Fixed on the way: the signed-in header overflowed between 768 and 1024 px.
+
