@@ -8,7 +8,7 @@ import { useWalletModal } from "./WalletModal";
 import { useFunds } from "./FundsModal";
 import { useMarket } from "@/lib/store";
 import { useActions } from "@/lib/actions";
-import { IS_LOCAL } from "@/lib/config";
+import { HAS_FAUCET, IS_DEVNET, IS_LOCAL } from "@/lib/config";
 import { fmtMicro, fmtVol, shortKey } from "@/lib/math";
 
 const NAV = [
@@ -50,12 +50,12 @@ export function Header() {
         <div className="ml-auto flex items-center gap-3">
           <div
             className={`hidden items-center gap-2 rounded-full border px-3 py-1.5 sm:flex ${error ? "border-alert/40" : "border-signal/30 bg-signal/[0.04]"}`}
-            title={error ?? (IS_LOCAL ? "Running on a Solana mainnet fork" : "Solana mainnet")}
+            title={error ?? (IS_LOCAL ? "Running on a Solana mainnet fork" : IS_DEVNET ? "Solana devnet: test funds only" : "Solana mainnet")}
           >
             <span className={`size-1.5 rounded-full ${error ? "bg-alert" : snap?.stale ? "bg-muted" : "bg-signal shadow-[0_0_8px_var(--color-signal)]"}`} />
             <span className="num text-xs text-muted">FEAR30</span>
             <span className="num text-[13px] font-medium text-signal">{snap?.index ? fmtVol(snap.index.emaBps, 2) : "—"}</span>
-            <span className="hidden text-[11px] text-faint lg:inline">{IS_LOCAL ? "· fork" : ""}</span>
+            <span className="hidden text-[11px] text-faint lg:inline">{IS_LOCAL ? "· fork" : IS_DEVNET ? "· devnet" : ""}</span>
           </div>
           <WalletButton />
         </div>
@@ -106,7 +106,7 @@ function WalletButton() {
       </button>
       {menu && (
         <div className="absolute right-0 mt-2 w-56 rounded-xl border border-graphite bg-panel p-1.5 shadow-2xl">
-          {IS_LOCAL && (
+          {HAS_FAUCET && (
             <button onClick={() => { faucet(); setMenu(false); }} className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-raise">
               Get test USDC + SOL
             </button>

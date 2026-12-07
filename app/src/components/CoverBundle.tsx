@@ -4,7 +4,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { useMarket } from "@/lib/store";
 import { feeLabel, friendlyError, sponsorKey, useActions, useSponsored } from "@/lib/actions";
 import { DIR, quote, type MarketKeys, type Outcome } from "@/lib/cover";
-import { IS_LOCAL } from "@/lib/config";
+import { HAS_FAUCET } from "@/lib/config";
 import { fmtUsd } from "@/lib/math";
 import type { LadderState, StrikeRow } from "@/lib/chain";
 import { useWalletModal } from "./WalletModal";
@@ -256,7 +256,7 @@ export function CoverBundle({ kind, ladder, keys, now, spotMicro, onBought }: { 
           {!connected ? (
             <Button className="w-full" onClick={open}>Connect to buy</Button>
           ) : usdc !== null && Number(budget) > usdc ? (
-            IS_LOCAL ? (
+            HAS_FAUCET ? (
               <Button tone="ghost" className="w-full" onClick={() => faucet()}>Get test USDC</Button>
             ) : (
               <Button className="w-full" disabled>Not enough USDC</Button>

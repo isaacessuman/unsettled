@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { ColorType, createChart, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp } from "lightweight-charts";
 import { useMarket } from "@/lib/store";
 import { useSviv } from "@/lib/sviv";
-import { IS_LOCAL } from "@/lib/config";
+import { IS_DEVNET, IS_LOCAL } from "@/lib/config";
 import { Card, Num } from "./ui";
 import { Tooltip } from "./Tooltip";
 
@@ -105,7 +105,7 @@ export function SvivCompare() {
           </div>
           <p className="text-[11.5px] leading-relaxed text-faint">
             {corr !== null ? `Hourly correlation over ${pairs.length} shared hours: ${corr.toFixed(2)}. ` : ""}
-            {IS_LOCAL ? "On this local fork SOL's price is simulated, so FEAR30 moves on its own; SVIV is live from Volmex." : "Both series are live: FEAR30 from chain, SVIV from Volmex."}
+            {IS_LOCAL ? "On this local fork SOL's price is simulated, so FEAR30 moves on its own; SVIV is live from Volmex." : IS_DEVNET ? "On devnet our market maker prices the ladders at SVIV, so the two track closely by design; SOL's price is live from Pyth." : "Both series are live: FEAR30 from chain, SVIV from Volmex."}
           </p>
         </div>
       </div>

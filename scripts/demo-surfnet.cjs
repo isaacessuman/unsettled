@@ -15,32 +15,39 @@
 // below maintenance margin, and settles expired ladders from Pyth if nobody
 // has pressed "Resolve" within a minute of expiry.
 //
-// Localnet only: uses Surfpool cheatcodes and a throwaway keypair.
+// Two modes, picked from RPC:
+// - Surfpool fork (localhost): cheatcodes fund wallets and the keeper simulates SOL's price.
+// - Devnet (RPC=https://api.devnet.solana.com USDC_MINT=<our test mint>): real Pyth prices,
+//   the admin key is the test mint's authority, and the keeper keeps the ladder pools priced
+//   at Volmex SVIV as SOL moves (nobody else arbitrages them on devnet). Test funds only.
 const fs = require("fs");
 const path = require("path");
 const anchor = require("@anchor-lang/core");
-const { PmAmmClient } = require("@pm-amm/sdk");
-const { getOrCreateAssociatedTokenAccount, getAssociatedTokenAddressSync } = require("@solana/spl-token");
+const { PmAmmClient, PROTOCOL_DAO } = require("@pm-amm/sdk");
+const { getOrCreateAssociatedTokenAccount, getAssociatedTokenAddressSync, getAccount, mintTo } = require("@solana/spl-token");
 const { Connection, Keypair, PublicKey, SystemProgram, ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction } = require("@solana/web3.js");
 const { settleWithHermes } = require("./hermes-settle.cjs");
 
 const RPC = process.env.RPC || "http://127.0.0.1:8899";
-const TICK = Number(process.env.TICK || 15);
+const IS_FORK = /127\.0\.0\.1|localhost/.test(RPC);
+const TICK = Number(process.env.TICK || (IS_FORK ? 15 : 30));
 const PM_AMM = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 const ACCRUE = Buffer.from([23, 76, 128, 149, 229, 247, 72, 228]); // pm-AMM accrue()
 const MPL = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
-const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+const USDC = new PublicKey(process.env.USDC_MINT || "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 const TOKEN = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const RENT = new PublicKey("SysvarRent111111111111111111111111111111111");
 const PYTH_SOL_USD = new PublicKey("7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE");
 const UPGRADEABLE_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 // "hermes": post the exact expiry price from Hermes (mainnet). "push": the push feed account,
 // which on the fork carries the keeper's simulated price (accepted up to 60 s after expiry).
-const SETTLE = process.env.SETTLE || (/127\.0\.0\.1|localhost/.test(process.env.RPC || "http://127.0.0.1") ? "push" : "hermes");
+const SETTLE = process.env.SETTLE || (IS_FORK || !process.env.PYTH_API_KEY ? "push" : "hermes");
 const YEAR = 365 * 86400;
 const LP_PER_STRIKE = 1000;
 
-const idl = JSON.parse(fs.readFileSync(path.join(__dirname, "../target/idl/unsettled.json"), "utf8"));
+// target/ is the local build; the app's synced copy is used where target/ isn't shipped (Railway).
+const idlPath = [path.join(__dirname, "../target/idl/unsettled.json"), path.join(__dirname, "../app/src/lib/idl/unsettled.json")].find((p) => fs.existsSync(p));
+const idl = JSON.parse(fs.readFileSync(idlPath, "utf8"));
 const programId = new PublicKey(idl.address);
 const pda = (seeds, prog = programId) => PublicKey.findProgramAddressSync(seeds, prog)[0];
 const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
@@ -77,27 +84,46 @@ const vault = pda([Buffer.from("perp_vault")]);
 
 async function main() {
   const args = new Set(process.argv.slice(2));
-  const kp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(process.env.KEYPAIR, "utf8"))));
+  // KEYPAIR is a file path (local); KEYPAIR_JSON is the key itself (a hosted secret, e.g. on Railway).
+  const kp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env.KEYPAIR_JSON || fs.readFileSync(process.env.KEYPAIR, "utf8"))));
   const connection = new Connection(RPC, "confirmed");
   const provider = new anchor.AnchorProvider(connection, new anchor.Wallet(kp), { commitment: "confirmed" });
   const program = new anchor.Program(idl, provider);
   const pm = PmAmmClient.fromProvider(provider, PM_AMM, USDC);
   const cu = ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 });
-  const now = async () => connection.getBlockTime(await connection.getSlot());
+  // Cluster time from the Clock sysvar (unix_timestamp at byte 32): works on the fork (time travel
+  // included) and on devnet, where getBlockTime on the newest slot often isn't available yet.
+  const CLOCK = new PublicKey("SysvarC1ock11111111111111111111111111111111");
+  const now = async () => Number((await connection.getAccountInfo(CLOCK)).data.readBigInt64LE(32));
 
-  if ((await connection.getBalance(kp.publicKey)) < 20 * LAMPORTS_PER_SOL) {
+  /** Tops `owner`'s USDC up to `micro`: a cheatcode on the fork, a mint from our test mint on devnet. */
+  const fund = async (owner, micro) => {
+    if (IS_FORK) return rpc("surfnet_setTokenAccount", [owner.toBase58(), USDC.toBase58(), { amount: micro }]);
+    const ata = (await getOrCreateAssociatedTokenAccount(connection, kp, USDC, owner)).address;
+    const have = Number((await getAccount(connection, ata)).amount);
+    // MINT_AUTHORITY: the 1-of-2 multisig (admin + faucet key) that owns the devnet test mint.
+    if (have < micro) await mintTo(connection, kp, USDC, ata, process.env.MINT_AUTHORITY ? new PublicKey(process.env.MINT_AUTHORITY) : kp, micro - have, process.env.MINT_AUTHORITY ? [kp] : []);
+  };
+  const bal = await connection.getBalance(kp.publicKey);
+  if (IS_FORK && bal < 20 * LAMPORTS_PER_SOL) {
     await connection.confirmTransaction(await connection.requestAirdrop(kp.publicKey, 100 * LAMPORTS_PER_SOL));
   }
-  await rpc("surfnet_setTokenAccount", [kp.publicKey.toBase58(), USDC.toBase58(), { amount: 200_000 * 1e6 }]);
+  if (!IS_FORK) console.log(`admin ${kp.publicKey.toBase58()} has ${(bal / LAMPORTS_PER_SOL).toFixed(3)} SOL`);
+  await fund(kp.publicKey, 200_000 * 1e6);
   const usdcAta = (await getOrCreateAssociatedTokenAccount(connection, kp, USDC, kp.publicKey)).address;
   // Protocol revenue: pm-AMM pays ladder creator fees to the wallet PDA's USDC account (swept by admin).
   await getOrCreateAssociatedTokenAccount(connection, kp, USDC, wallet, true);
 
-  // The fork's Pyth account is frozen; we own its price from here on.
-  const pythAcc = await connection.getAccountInfo(PYTH_SOL_USD);
+  // The fork's Pyth account is frozen, so there we own its price. On devnet it is the live push feed.
+  let pythAcc = await connection.getAccountInfo(PYTH_SOL_USD);
   const expo = pythAcc.data.readInt32LE(89);
   let spotMicro = Number(pythAcc.data.readBigInt64LE(73)) * 10 ** (expo + 6);
   const writePyth = async () => {
+    if (!IS_FORK) {
+      pythAcc = await connection.getAccountInfo(PYTH_SOL_USD);
+      spotMicro = Number(pythAcc.data.readBigInt64LE(73)) * 10 ** (expo + 6);
+      return;
+    }
     const d = Buffer.from(pythAcc.data);
     d.writeBigInt64LE(BigInt(Math.round(spotMicro * 10 ** (-expo - 6))), 73);
     d.writeBigUInt64LE(BigInt(Math.round(spotMicro * 10 ** (-expo - 6) / 2000)), 81);
@@ -227,7 +253,12 @@ async function main() {
         })
         .rpc();
     }
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: wallet, lamports: 1 * LAMPORTS_PER_SOL })));
+    // The wallet PDA pays rent for the pm-AMM markets it creates.
+    if ((await connection.getBalance(wallet)) < (IS_FORK ? 1 : 0.3) * LAMPORTS_PER_SOL) {
+      await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: wallet, lamports: (IS_FORK ? 1 : 0.3) * LAMPORTS_PER_SOL })));
+    }
+    // Swaps pay half their fee to the PREDICT DAO's account for the collateral mint; make sure it exists.
+    await getOrCreateAssociatedTokenAccount(connection, kp, USDC, PROTOCOL_DAO, true);
 
     const t0 = await now();
     const seeded = (await program.account.config.fetch(config)).ladderCount > 0;
@@ -267,8 +298,9 @@ async function main() {
   const flowProgram = new anchor.Program(idl, new anchor.AnchorProvider(connection, new anchor.Wallet(flow), { commitment: "confirmed" }));
   let fs_ = await slotOf(flow.publicKey);
   if (fs_ < 0) {
-    await connection.confirmTransaction(await connection.requestAirdrop(flow.publicKey, 10 * LAMPORTS_PER_SOL));
-    await rpc("surfnet_setTokenAccount", [flow.publicKey.toBase58(), USDC.toBase58(), { amount: 20_000 * 1e6 }]);
+    if (IS_FORK) await connection.confirmTransaction(await connection.requestAirdrop(flow.publicKey, 10 * LAMPORTS_PER_SOL));
+    else await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: kp.publicKey, toPubkey: flow.publicKey, lamports: 0.1 * LAMPORTS_PER_SOL })));
+    await fund(flow.publicKey, 20_000 * 1e6);
     const flowAta = getAssociatedTokenAddressSync(USDC, flow.publicKey);
     await flowProgram.methods.registerTrader().accountsPartial({ owner: flow.publicKey, perp }).rpc();
     fs_ = await slotOf(flow.publicKey);
@@ -313,6 +345,60 @@ async function main() {
     }
   };
 
+  // ------------------------------------------------ ladder pools (devnet) --
+  // Pools only re-price when someone trades. On the fork the keeper holds SOL near the strikes;
+  // on devnet SOL really moves, so the keeper trades each pool back toward its fair price at
+  // Volmex SVIV (the options market's SOL implied vol). FEAR30 on devnet therefore tracks SVIV.
+  let sviv = 0.7, svivAt = 0;
+  const targetVol = async () => {
+    if (Date.now() - svivAt > 15 * 60_000) {
+      try {
+        const to = Math.floor(Date.now() / 1000);
+        const j = await (await fetch(`https://rest-v1.volmex.finance/public/iv/history?symbol=SVIV&resolution=60&from=${to - 86_400}&to=${to}`)).json();
+        const c = (j.c || []).filter(Number.isFinite);
+        if (c.length) sviv = c.at(-1) / 100;
+      } catch {}
+      svivAt = Date.now();
+    }
+    return sviv;
+  };
+  const poolPrice = async (market, t) => {
+    const d = (await connection.getAccountInfo(market)).data;
+    const u128 = (o) => Number(d.readBigUInt64LE(o)) + Number(d.readBigUInt64LE(o + 8)) * 2 ** 64;
+    const rem = Number(d.readBigInt64LE(184)) - Math.max(t, Number(d.readBigInt64LE(240)));
+    if (rem <= 0 || d[312]) return null;
+    return cdf((u128(224) - u128(208)) / (u128(192) * Math.sqrt(Number(d.readBigInt64LE(184)) - Number(d.readBigInt64LE(240)))));
+  };
+  const rebalance = async () => {
+    const sigma = await targetVol();
+    const t = await now();
+    for (const l of ladders) {
+      const lad = await program.account.ladder.fetch(l);
+      const tau = (lad.expiryTs.toNumber() - t) / YEAR;
+      if (tau <= 86_400 / YEAR) continue;
+      for (let i = 0; i < lad.strikeCount; i++) {
+        if (!(lad.createdMask & (1 << i)) || lad.resolvedMask & (1 << i)) continue;
+        const market = lad.markets[i];
+        const target = fairPrice(sigma, Number(lad.strikes[i]), spotMicro, tau);
+        // Secant steps: try $20, see how far the price moved, then size the next trade to the gap.
+        let size = 20, moves = 0;
+        for (let step = 0; step < 4; step++) {
+          const p = await poolPrice(market, t);
+          if (p === null || Math.abs(p - target) < 0.004) break;
+          const dir = p < target ? "usdcToYes" : "usdcToNo";
+          await pm.send.swap(market, dir, Math.round(size * 1e6), 0).catch((e) => console.warn("rebalance swap:", e.message.slice(0, 100)));
+          const p2 = await poolPrice(market, t);
+          if (p2 === null) break;
+          const moved = Math.abs(p2 - p);
+          size = Math.min(300, Math.max(5, moved > 1e-5 ? (size * Math.abs(target - p2)) / moved : size * 2));
+          moves++;
+        }
+        if (moves) console.log(`  pool ${market.toBase58().slice(0, 6)} K=$${(Number(lad.strikes[i]) / 1e6).toFixed(2)} → ${(target * 100).toFixed(1)}% (SVIV ${(sigma * 100).toFixed(1)}%)`);
+      }
+    }
+    await fund(kp.publicKey, 200_000 * 1e6);
+  };
+
   if (args.has("--seed-only")) {
     const idx = await crank();
     await quote(idx.fear30EmaBps);
@@ -325,14 +411,20 @@ async function main() {
   // so keep SOL near where the newest ladder was struck (spot = lowest strike / 0.8).
   const newest = await program.account.ladder.fetch(ladders[0]); // seed ladders are struck at 0.8 × spot
   const homeSpot = Number(newest.strikes[0]) / 0.8;
-  console.log(`keeper running every ${TICK}s around SOL $${(homeSpot / 1e6).toFixed(2)} (Ctrl-C to stop)`);
-  for (;;) {
+  console.log(IS_FORK ? `keeper running every ${TICK}s around SOL $${(homeSpot / 1e6).toFixed(2)} (Ctrl-C to stop)` : `keeper running every ${TICK}s on live Pyth (Ctrl-C to stop)`);
+  for (let tick = 0; ; tick++) {
     try {
-      // Gentle mean-reverting walk with occasional jolts so FEAR30 has something to read.
-      const jolt = Math.random() < 0.06 ? (Math.random() - 0.5) * 0.03 : 0;
-      const pull = 0.12 * Math.log(homeSpot / spotMicro);
-      spotMicro *= Math.exp((Math.random() - 0.5) * 0.004 + jolt + pull);
+      if (IS_FORK) {
+        // Gentle mean-reverting walk with occasional jolts so FEAR30 has something to read.
+        const jolt = Math.random() < 0.06 ? (Math.random() - 0.5) * 0.03 : 0;
+        const pull = 0.12 * Math.log(homeSpot / spotMicro);
+        spotMicro *= Math.exp((Math.random() - 0.5) * 0.004 + jolt + pull);
+      }
       await loadLadders();
+      if (!IS_FORK && tick % Number(process.env.REBALANCE_EVERY || 6) === 0) {
+        await writePyth();
+        await rebalance().catch((e) => console.error("rebalance:", e.message));
+      }
       const idx = await crank();
       await quote(idx.fear30EmaBps);
       await enforce(idx.fear30EmaBps);

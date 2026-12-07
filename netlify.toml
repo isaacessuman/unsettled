@@ -1,0 +1,11 @@
+# Netlify builds the Next.js app in app/ (Netlify's Next.js runtime handles API routes).
+# Devnet settings live in the Netlify site's environment variables, not here:
+#   NEXT_PUBLIC_CLUSTER=devnet  NEXT_PUBLIC_USDC_MINT=<test mint>  NEXT_PUBLIC_RPC_URL=<optional devnet RPC>
+#   FAUCET_SECRET=<faucet key, server-only>  plus the Turnkey NEXT_PUBLIC_* values.
+[build]
+  base = "app"
+  command = "pnpm build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"

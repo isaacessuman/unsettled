@@ -1,6 +1,6 @@
 "use client";
 import { useMarket } from "@/lib/store";
-import { IS_LOCAL, RPC_URL } from "@/lib/config";
+import { IS_DEVNET, IS_LOCAL, RPC_URL } from "@/lib/config";
 
 /** One line under the header when the app can't show a live market. */
 export function StatusBanner() {
@@ -10,7 +10,7 @@ export function StatusBanner() {
   if (error && !snap) {
     msg = IS_LOCAL
       ? `Can't reach the local fork at ${RPC_URL}. Start it with ./scripts/surfnet.sh; retrying every few seconds.`
-      : "Can't reach Solana right now. Retrying every few seconds.";
+      : `Can't reach Solana${IS_DEVNET ? " devnet" : ""} right now. Retrying every few seconds.`;
   } else if (error) {
     msg = "Connection to Solana is flaky. Showing the last data we got; retrying.";
     tone = "border-graphite bg-raise text-muted";

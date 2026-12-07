@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
-import { IS_LOCAL, LOT_MICRO_PER_BP } from "@/lib/config";
+import { HAS_FAUCET, LOT_MICRO_PER_BP } from "@/lib/config";
 import { concentration, fmtUsd, freeCollateral, hedgePlan, liquidationBps, notional, oiRoom, walkBook } from "@/lib/math";
 import { Button, Card, Field, Num, Row, Segmented, Skeleton, Usd } from "./ui";
 import { ScenarioChart } from "./ScenarioChart";
@@ -249,7 +249,7 @@ export function HedgeFlow() {
                   <div className="mt-4">
                     {!connected ? (
                       <Button className="w-full" onClick={open}>Connect wallet</Button>
-                    ) : short && IS_LOCAL ? (
+                    ) : short && HAS_FAUCET ? (
                       <Button tone="bone" className="w-full" onClick={faucet}>Get test USDC first</Button>
                     ) : (
                       <Button className="w-full" disabled={disabled || short} onClick={submit}>

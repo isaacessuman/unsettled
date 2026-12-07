@@ -5,6 +5,7 @@ import { useMarket } from "@/lib/store";
 import {
   CONFIG_PDA,
   INDEX_PDA,
+  IS_DEVNET,
   IS_LOCAL,
   PERP_PDA,
   PM_AMM_ID,
@@ -253,7 +254,7 @@ export function ProofView() {
       </Card>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Card title="Accounts" right={<span className="text-[11px] text-faint">{IS_LOCAL ? "on the local mainnet fork" : "on mainnet"}</span>}>
+        <Card title="Accounts" right={<span className="text-[11px] text-faint">{IS_LOCAL ? "on the local mainnet fork" : IS_DEVNET ? "on devnet" : "on mainnet"}</span>}>
           <ul className="divide-y divide-graphite">
             {accounts.map((a) => (
               <li key={a.k} className="flex items-start justify-between gap-4 px-5 py-2.5">
@@ -362,6 +363,8 @@ function TractionCard() {
       <p className="border-t border-graphite px-5 py-3 text-xs leading-relaxed text-faint">
         {IS_LOCAL
           ? "On the local fork these are demo wallets. On mainnet the same count runs on real accounts."
+          : IS_DEVNET
+          ? "Counted from devnet transaction history (test funds). The same count runs unchanged on mainnet."
           : "Every number is re-counted from transaction history; nothing is entered by hand."}
         {t?.partial ? " Showing the most recent 1,000 transactions per account, so totals are a lower bound." : ""}
       </p>

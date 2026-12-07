@@ -6,7 +6,7 @@ import { PublicKey } from "@solana/web3.js";
 import { toDataURL } from "qrcode";
 import { useMarket } from "@/lib/store";
 import { useActions, useSponsored } from "@/lib/actions";
-import { IS_LOCAL } from "@/lib/config";
+import { HAS_FAUCET, IS_LOCAL } from "@/lib/config";
 import { fmtMicro } from "@/lib/math";
 import { RAMPS_ENABLED, TurnkeyWalletName, turnkeyFunds } from "@/lib/turnkey";
 import { useToast } from "@/lib/toast";
@@ -153,7 +153,7 @@ function AddFunds({ address, isEmail }: { address: string; isEmail: boolean }) {
         </li>
         <li>From Phantom or another Solana wallet: send USDC to the address above.</li>
         <li>{sponsored ? "You don't need SOL: Unsettled pays the network fees." : "Keep about 0.01 SOL here for network fees."}</li>
-        {IS_LOCAL && <li className="text-signal">On this test fork, use “Get test USDC + SOL” in the wallet menu instead.</li>}
+        {HAS_FAUCET && <li className="text-signal">{IS_LOCAL ? "On this test fork" : "On devnet"}, use “Get test USDC + SOL” in the wallet menu instead.</li>}
       </ul>
     </div>
   );

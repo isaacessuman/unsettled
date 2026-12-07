@@ -5,7 +5,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ComputeBudgetProgram, LAMPORTS_PER_SOL, Transaction, type Connection, type TransactionInstruction } from "@solana/web3.js";
 import idl from "./idl/unsettled.json";
-import { CONFIG_PDA, INDEX_PDA, IS_LOCAL, ORDER_BAND_BPS, BPS, PERP_PDA, PM_AMM_ID, PYTH_SOL_USD, RPC_URL, USDC_MINT, VAULT_PDA, WALLET_PDA } from "./config";
+import { CONFIG_PDA, HAS_FAUCET, INDEX_PDA, IS_DEVNET, ORDER_BAND_BPS, BPS, PERP_PDA, PM_AMM_ID, PYTH_SOL_USD, RPC_URL, USDC_MINT, VAULT_PDA, WALLET_PDA } from "./config";
 import { PublicKey } from "@solana/web3.js";
 
 const PROGRAM_ID = new PublicKey(idl.address);
@@ -505,11 +505,19 @@ export function useActions() {
     [program, send, guard],
   );
 
-  /** Localnet only: mint test USDC and SOL to the connected wallet via Surfpool cheatcodes. */
+  /** Test networks only: Surfpool cheatcodes on the fork, our /api/faucet (test mint) on devnet. */
   const faucet = useCallback(async () => {
-    if (!IS_LOCAL || !owner) return;
+    if (!HAS_FAUCET || !owner) return;
     const id = toast.push({ kind: "pending", title: "Getting test funds" });
     try {
+      if (IS_DEVNET) {
+        const r = await fetch("/api/faucet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ owner: owner.toBase58() }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error ?? `Faucet ${r.status}`);
+        toast.update(id, { kind: "ok", title: `Added ${j.usdc.toLocaleString()} test USDC${j.sol ? ` and ${j.sol} SOL` : ""}` });
+        await refresh();
+        return;
+      }
       const call = async (method: string, params: unknown[]) => {
         const r = await fetch(RPC_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
         const j = await r.json();

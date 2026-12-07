@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { useMarket } from "@/lib/store";
 import { sweepLimit, useActions, type Side } from "@/lib/actions";
 import { useWalletModal } from "./WalletModal";
-import { BPS, IS_LOCAL, LOT_MICRO_PER_BP, MIN_RESTING_QTY, ORDER_BAND_BPS } from "@/lib/config";
+import { BPS, HAS_FAUCET, LOT_MICRO_PER_BP, MIN_RESTING_QTY, ORDER_BAND_BPS } from "@/lib/config";
 import { equity, freeCollateral, initialMargin, liquidationBps, notional, oiAfterFills, oiCap, openOrderLoss, walkBook } from "@/lib/math";
 import type { PerpState, TraderState } from "@/lib/chain";
 import { Button, Num, Usd } from "./ui";
@@ -309,7 +309,7 @@ export function OrderForm({ pickedPrice }: { pickedPrice: { bps: number; n: numb
 
         {!connected ? (
           <Button className="w-full" onClick={open}>Connect wallet</Button>
-        ) : short && IS_LOCAL ? (
+        ) : short && HAS_FAUCET ? (
           <Button tone="bone" className="w-full" onClick={faucet}>Get test USDC</Button>
         ) : (
           <Button tone={side === "buy" ? "signal" : "alert"} className="w-full rounded-sm py-3 font-mono uppercase tracking-[0.08em]" disabled={blocked || short} onClick={submit}>

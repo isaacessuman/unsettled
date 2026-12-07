@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useMarket } from "@/lib/store";
 import { useActions } from "@/lib/actions";
 import { equity, freeCollateral, initialMargin, maintenanceMargin, maxWithdrawMicro, notional } from "@/lib/math";
-import { IS_LOCAL } from "@/lib/config";
+import { HAS_FAUCET } from "@/lib/config";
 import { Usd } from "./ui";
 import { Tooltip } from "./Tooltip";
 
@@ -51,7 +51,7 @@ export function AccountBox() {
     <div className="border-t border-graphite p-3">
       <div className="mb-2 flex items-center justify-between">
         <p className="t-title">Account</p>
-        {IS_LOCAL && (
+        {HAS_FAUCET && (
           <button onClick={faucet} className="text-[11px] text-faint hover:text-bone">+ Test USDC</button>
         )}
       </div>

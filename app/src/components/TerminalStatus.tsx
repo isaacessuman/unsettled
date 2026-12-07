@@ -1,6 +1,6 @@
 "use client";
 import { useMarket } from "@/lib/store";
-import { IS_LOCAL, PROGRAM_ID } from "@/lib/config";
+import { NETWORK_LABEL, PROGRAM_ID } from "@/lib/config";
 import { fmtMicro, fundingRatePct, shortKey } from "@/lib/math";
 
 /** Bottom status strip for the trade terminal: is everything live, and the headline numbers. */
@@ -12,7 +12,7 @@ export function TerminalStatus({ arcadeOpen, onArcade }: { arcadeOpen?: boolean;
   const ok = !error && !snap?.stale && !!snap;
   const fund = idx && perp ? fundingRatePct(perp, idx.emaBps) : null;
   const items: [string, React.ReactNode][] = [
-    ["Network", IS_LOCAL ? "Mainnet fork" : "Mainnet"],
+    ["Network", NETWORK_LABEL],
     ["SOL", snap?.spotMicro ? fmtMicro(snap.spotMicro) : "—"],
     ["FEAR30", idx ? <span className="text-signal">{(idx.emaBps / 100).toFixed(2)}</span> : "—"],
     ["Raw", idx ? (idx.fear30Bps / 100).toFixed(2) : "—"],

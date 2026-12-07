@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { AnimatePresence, motion } from "motion/react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
-import { IS_LOCAL } from "@/lib/config";
+import { IS_DEVNET, IS_LOCAL } from "@/lib/config";
 import { TurnkeyWalletName, turnkeyIntent } from "@/lib/turnkey";
 import { useSponsored } from "@/lib/actions";
 
@@ -129,6 +129,11 @@ export function WalletModalProvider({ children }: { children: ReactNode }) {
               {IS_LOCAL && (
                 <p className="mt-4 text-xs leading-relaxed text-faint">
                   You&apos;re on a local mainnet fork. The demo wallet is a throwaway key kept in this browser; use the faucet for test USDC.
+                </p>
+              )}
+              {IS_DEVNET && (
+                <p className="mt-4 text-xs leading-relaxed text-faint">
+                  This is Solana devnet: test USDC only, no real money. Email sign-in is easiest; a browser wallet must be switched to devnet.
                 </p>
               )}
             </motion.div>

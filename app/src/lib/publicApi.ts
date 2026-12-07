@@ -13,12 +13,13 @@ export const apiConn = () => new Connection(process.env.FEED_RPC_URL ?? RPC_URL,
 // Best-effort, per server instance. Fine for a public read-only API.
 const hits = new Map<string, number[]>();
 /**
- * The caller's IP. On Vercel the platform sets x-vercel-forwarded-for and clients can't
- * forge it. Elsewhere we take the last x-forwarded-for hop, the one our own proxy added
+ * The caller's IP. On Vercel (x-vercel-forwarded-for) and Netlify (x-nf-client-connection-ip)
+ * the platform sets the header and clients can't forge it. Elsewhere we take the last x-forwarded-for hop, the one our own proxy added
  * (earlier hops are whatever the client sent).
  */
 export const clientIp = (req: Request) =>
   (process.env.VERCEL ? req.headers.get("x-vercel-forwarded-for") : null) ||
+  (process.env.NETLIFY ? req.headers.get("x-nf-client-connection-ip") : null) ||
   req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ||
   req.headers.get("x-real-ip") ||
   "local";
