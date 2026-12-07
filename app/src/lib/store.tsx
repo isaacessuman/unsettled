@@ -33,7 +33,10 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const newest = useRef<string | undefined>(undefined);
   const histBusy = useRef(false);
   const oldest = useRef<string | undefined>(undefined);
-  const backfills = useRef(0);
+  const pointCount = useRef(0);
+  useEffect(() => {
+    pointCount.current = history.length;
+  }, [history]);
   const feeBps = useRef(0);
   // Fetch sequence numbers: a slow poll that started before the latest applied
   // snapshot (e.g. a post-trade refresh) must not overwrite it.
@@ -63,16 +66,25 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     histBusy.current = true;
     try {
       const first = newest.current === undefined;
-      const h = await fetchHistory(connection, feeBps.current, newest.current, first ? 500 : 100);
-      newest.current = h.newest;
-      if (first) {
-        oldest.current = h.full ? h.oldest : undefined;
+      // Everything since the last poll, page by page, so a long pause (a hidden tab, a slow RPC)
+      // leaves no hole in the chart. The first load takes one page; backfill fetches the rest.
+      const stop = newest.current;
+      let before: string | undefined;
+      for (let page = 0; page < 20; page++) {
+        const h = await fetchHistory(connection, feeBps.current, stop, 500, before);
+        if (page === 0) newest.current = h.newest;
+        if (h.points.length) setHistory((prev) => mergePoints(prev, h.points));
+        if (h.fills.length) setFills((prev) => mergeFills(prev, h.fills));
+        if (first) {
+          oldest.current = h.full ? h.oldest : undefined;
+          break;
+        }
+        if (!h.full || !h.oldest) break;
+        before = h.oldest;
       }
-      if (h.points.length) setHistory((prev) => mergePoints(prev, h.points));
-      if (h.fills.length) setFills((prev) => mergeFills(prev, h.fills));
-      // Backfill older pages a few at a time so longer candle intervals have data.
-      if (!first && oldest.current && backfills.current < 8) {
-        backfills.current++;
+      // Then walk back through older pages until the start of the index (or the cap), so every
+      // candle interval has its full history.
+      for (let page = 0; !first && oldest.current && page < 3 && pointCount.current < MAX_POINTS; page++) {
         const o = await fetchHistory(connection, feeBps.current, undefined, 500, oldest.current);
         oldest.current = o.full ? o.oldest : undefined;
         if (o.points.length) setHistory((prev) => mergePoints(prev, o.points));
@@ -146,11 +158,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
+/** About 3 days of keeper updates at one every 12 s. */
+const MAX_POINTS = 20_000;
+
 function mergePoints(prev: IndexPoint[], next: IndexPoint[]) {
   const byTime = new Map<number, IndexPoint>();
   for (const p of prev) byTime.set(p.time, p);
   for (const p of next) byTime.set(p.time, p);
-  return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-6000);
+  return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-MAX_POINTS);
 }
 
 function mergeFills(prev: Fill[], next: Fill[]) {
