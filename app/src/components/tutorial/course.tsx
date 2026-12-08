@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { CoverPayout, HedgeLp, LadderFear, MarginLiq, PerpPnl, ProbMarket, SettleWindow, VolCone, WalletFlow } from "./widgets";
+import { NETWORK_LABEL } from "@/lib/config";
 
 // The tutorial course: units → lessons → steps. Every fact matches the live product:
 // contract = $0.01 per FEAR30 point, IM 33.34% (3×), MM 20%, taker fee 0.1%, cover pays $1,
@@ -261,7 +262,7 @@ export const COURSE: Unit[] = [
             title: "Email, USDC, go",
             body: (
               <>
-                Sign in with just an email (Turnkey) or your own wallet. On this demo, the faucet gives you test USDC on a mainnet fork. <B>Unsettled covers the network fee</B> for app actions, so you never need SOL.
+                Sign in with just an email (Turnkey) or your own wallet. On this demo, the faucet gives you test USDC on {NETWORK_LABEL === "Devnet" ? "Solana devnet" : "a mainnet fork"}. <B>Unsettled covers the network fee</B> for app actions, so you never need SOL.
               </>
             ),
             widget: <WalletFlow />,

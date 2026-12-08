@@ -5,6 +5,7 @@
 import { useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { cdf, concentration, fmtUsd, hedgePlan, hedgeScenario } from "@/lib/math";
+import { NETWORK_LABEL } from "@/lib/config";
 
 const SIGNAL = "#C6F432", ALERT = "#FF4D4D", BONE = "#F2F0EA", GRAPHITE = "#2A2B31";
 
@@ -395,7 +396,7 @@ export function HedgeLp() {
 
 const WALLET_STEPS = [
   { t: "Sign in with email", b: "Type your email and approve the code. A Solana wallet is created for you with Turnkey and unlocked by your email sign-in. Phantom or Solflare work too." },
-  { t: "Add USDC", b: "On this demo, the faucet gives you test USDC on the mainnet fork. It's worth nothing, so you can try everything." },
+  { t: "Add USDC", b: `On this demo, the faucet gives you test USDC on ${NETWORK_LABEL === "Devnet" ? "Solana devnet" : "the mainnet fork"}. It's worth nothing, so you can try everything.` },
   { t: "No SOL needed", b: "Unsettled pays the network fees for app actions, so you never have to buy SOL first. (A first deposit or send has to be at least $1.)" },
   { t: "Trade, cover, hedge", b: "Each action asks for your approval before it's sent. Positions, cover and hedges show up on your account straight away." },
 ];

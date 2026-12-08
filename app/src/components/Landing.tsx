@@ -7,6 +7,7 @@ import { Num, Usd } from "./ui";
 import { SeismoLine } from "./SeismoLine";
 import { PageHero, SectionHead } from "./PageHero";
 import { Tooltip } from "./Tooltip";
+import { NETWORK_LABEL } from "@/lib/config";
 
 const fade = (i: number) => ({ initial: { opacity: 0, y: 14 }, animate: { opacity: 1, y: 0 }, transition: { delay: 0.08 * i, duration: 0.6, ease: [0.22, 1, 0.36, 1] as const } });
 
@@ -91,7 +92,7 @@ export function Landing() {
       <PageHero
         art="home"
         size="lg"
-        eyebrow={<motion.span {...fade(0)} className="inline-flex items-center gap-2"><span className="size-1.5 rounded-full bg-signal" /> Live on a mainnet fork · Solana Perps &amp; Prediction Markets</motion.span>}
+        eyebrow={<motion.span {...fade(0)} className="inline-flex items-center gap-2"><span className="size-1.5 rounded-full bg-signal" /> Live on Solana {NETWORK_LABEL.toLowerCase()} · Perps &amp; Prediction Markets</motion.span>}
         title={<motion.span {...fade(1)} className="block">Insurance for when Solana goes wild.</motion.span>}
         sub={
           <motion.p {...fade(2)}>
