@@ -8,6 +8,8 @@ export const CLUSTER: Cluster = envCluster === "mainnet" ? "mainnet" : envCluste
 export const RPC_URL =
   process.env.NEXT_PUBLIC_RPC_URL ??
   (CLUSTER === "surfnet" ? "http://127.0.0.1:8899" : CLUSTER === "devnet" ? "https://api.devnet.solana.com" : "https://api.mainnet-beta.solana.com");
+/** Websocket endpoint for confirmations; needed when RPC_URL is the same-origin /api/rpc relay. */
+export const RPC_WS_URL = process.env.NEXT_PUBLIC_RPC_WS_URL || undefined;
 /** Local Surfpool mainnet fork (cheatcodes, demo wallet). */
 export const IS_LOCAL = CLUSTER === "surfnet";
 export const IS_DEVNET = CLUSTER === "devnet";

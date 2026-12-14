@@ -2,7 +2,7 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { ConnectionProvider, WalletProvider } from "@solana/wallet-adapter-react";
 import type { Adapter } from "@solana/wallet-adapter-base";
-import { IS_LOCAL, RPC_URL } from "@/lib/config";
+import { IS_LOCAL, RPC_URL, RPC_WS_URL } from "@/lib/config";
 import { LocalBurnerAdapter } from "@/lib/burner";
 import { TURNKEY_ENABLED, TurnkeyAdapter, TurnkeyWalletName, turnkeyHasSession, turnkeyIntent } from "@/lib/turnkey";
 import { MarketProvider } from "@/lib/store";
@@ -28,7 +28,7 @@ export function Providers({ children }: { children: ReactNode }) {
     return turnkeyHasSession();
   }, []);
   const tree = (
-    <ConnectionProvider endpoint={RPC_URL} config={{ commitment: "confirmed" }}>
+    <ConnectionProvider endpoint={RPC_URL} config={{ commitment: "confirmed", wsEndpoint: RPC_WS_URL }}>
       <WalletProvider wallets={wallets} autoConnect={autoConnect}>
         <ToastProvider>
           <MarketProvider>
